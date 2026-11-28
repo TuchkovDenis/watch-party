@@ -49,6 +49,8 @@ const state = {
   ws: null,
   manualClose: false,
   reconnectTimer: null,
+  connectTimer: null,
+  wakeNotified: false,
   id: null,
   room: '',
   name: '',
@@ -159,8 +161,26 @@ function connect() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${proto}//${location.host}`);
   state.ws = ws;
+  setConn('connecting');
+
+  clearTimeout(state.connectTimer);
+  state.connectTimer = setTimeout(() => {
+    if (ws.readyState !== WebSocket.CONNECTING) return;
+    try {
+      ws.close();
+    } catch {
+      /* ignore */
+    }
+    if (!state.wakeNotified) {
+      state.wakeNotified = true;
+      toast('Сервер просыпается. Первый запуск может занять до минуты.', 6000);
+    }
+    warmUpAndRetry();
+  }, 10000);
 
   ws.addEventListener('open', () => {
+    clearTimeout(state.connectTimer);
+    state.wakeNotified = false;
     setConn(true);
     if (state.room) send({ type: 'hello', room: state.room, name: state.name });
   });
@@ -176,20 +196,50 @@ function connect() {
   });
 
   ws.addEventListener('close', () => {
+    clearTimeout(state.connectTimer);
     setConn(false);
     if (state.manualClose || !state.room) return;
-    clearTimeout(state.reconnectTimer);
-    state.reconnectTimer = setTimeout(connect, 1500);
+    warmUpAndRetry();
   });
 
-  ws.addEventListener('error', () => setConn(false));
+  ws.addEventListener('error', () => {
+    clearTimeout(state.connectTimer);
+    setConn(false);
+    try {
+      ws.close();
+    } catch {
+      /* ignore */
+    }
+  });
 }
 
-function setConn(online) {
+function warmUpAndRetry() {
+  if (state.manualClose || !state.room) return;
+  clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = setTimeout(async () => {
+    try {
+      // У спящего Render WebSocket висит в CONNECTING, а обычный
+      // HTTP-запрос его будит. Даём сервису время на холодный старт.
+      await fetch('/api/config', { cache: 'no-store', signal: AbortSignal.timeout(30000) });
+    } catch {
+      /* не проснулся — попробуем на следующем круге */
+    }
+    connect();
+  }, 1200);
+}
+
+function setConn(status) {
   const el = $('#conn-status');
+  const online = status === true;
+  const connecting = status === 'connecting';
   el.classList.toggle('online', online);
-  el.classList.toggle('offline', !online);
-  el.title = online ? 'Связь с сервером есть' : 'Связи с сервером нет';
+  el.classList.toggle('offline', !online && !connecting);
+  el.classList.toggle('connecting', connecting);
+  el.title = online
+    ? 'Связь с сервером есть'
+    : connecting
+      ? 'Подключаюсь к серверу…'
+      : 'Связи с сервером нет';
 }
 
 function handleMessage(message) {

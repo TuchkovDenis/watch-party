@@ -1,0 +1,19 @@
+name: Keep Render awake
+
+on:
+  schedule:
+    # Каждые 5 минут с 07:00 до 22:59 UTC (10:00–02:00 МСК).
+    # Render засыпает после 15 минут без запросов, пинг не даёт ему уснуть.
+    - cron: "*/5 7-22 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping service
+        run: curl -fsS --max-time 60 --retry 2 https://synchron-watch-7f3k.onrender.com/api/config > /dev/null

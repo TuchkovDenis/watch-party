@@ -228,6 +228,8 @@ input:focus {
 }
 .conn.online { background: var(--ok); box-shadow: 0 0 10px rgba(61, 220, 151, 0.7); }
 .conn.offline { background: var(--danger); box-shadow: 0 0 10px rgba(255, 92, 122, 0.7); }
+.conn.connecting { background: #f7b733; box-shadow: 0 0 10px rgba(247, 183, 51, 0.7); animation: conn-blink 1.2s ease-in-out infinite; }
+@keyframes conn-blink { 50% { opacity: 0.35; } }
 
 .layout {
   display: grid;
