@@ -51,6 +51,43 @@ function getRoom(id) {
   return room;
 }
 
+app.get('/api/status', (req, res) => {
+  const token = process.env.ADMIN_TOKEN;
+  if (!token) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
+  if (req.query.token !== token) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+
+  const roomList = [];
+  let totalClients = 0;
+  for (const room of rooms.values()) {
+    if (room.clients.size === 0) continue;
+    const clients = [...room.clients.values()].map((client) => ({
+      name: client.name,
+      mic: Boolean(client.mic),
+      muted: Boolean(client.muted),
+    }));
+    totalClients += clients.length;
+    roomList.push({
+      id: room.id,
+      clients,
+      video: room.state.video,
+      playing: room.state.playing,
+    });
+  }
+
+  res.json({
+    totalClients,
+    rooms: roomList,
+    uptimeSeconds: Math.round(process.uptime()),
+    now: new Date().toISOString(),
+  });
+});
+
 function snapshot(state) {
   const position = state.playing
     ? state.position + (Date.now() - state.updatedAt) / 1000

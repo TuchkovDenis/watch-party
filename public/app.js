@@ -215,6 +215,13 @@ function connect() {
 
 function warmUpAndRetry() {
   if (state.manualClose || !state.room) return;
+
+  // Свёрнутая вкладка не должна будить Render бесконечными переподключениями.
+  if (document.hidden) {
+    clearTimeout(state.reconnectTimer);
+    return;
+  }
+
   clearTimeout(state.reconnectTimer);
   state.reconnectTimer = setTimeout(async () => {
     try {
@@ -625,6 +632,21 @@ function bindControls() {
   });
 
   $('#resume-hint').querySelector('button').addEventListener('click', resumeLocalPlayback);
+
+  $('#leave-btn').addEventListener('click', () => {
+    state.manualClose = true;
+    try {
+      state.ws?.close();
+    } catch {
+      /* ignore */
+    }
+    location.href = location.pathname;
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || !state.room) return;
+    if (!state.ws || state.ws.readyState === WebSocket.CLOSED) connect();
+  });
 
   $('#copy-link').addEventListener('click', async () => {
     const link = `${location.origin}${location.pathname}?room=${encodeURIComponent(state.room)}`;

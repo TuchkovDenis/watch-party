@@ -1,10 +1,8 @@
-name: Keep Render awake
+name: Warm up Render (manual)
 
 on:
-  schedule:
-    # Каждые 5 минут с 07:00 до 22:59 UTC (10:00–02:00 МСК).
-    # Render засыпает после 15 минут без запросов, пинг не даёт ему уснуть.
-    - cron: "*/5 7-22 * * *"
+  # Только вручную: Actions -> Warm up Render -> Run workflow.
+  # Автопинг убран, чтобы Render спал и не тратил бесплатные часы.
   workflow_dispatch:
 
 permissions:
