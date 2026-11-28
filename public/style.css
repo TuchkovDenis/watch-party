@@ -156,6 +156,7 @@ input:focus {
 }
 .btn.tiny { padding: 6px 10px; font-size: 12px; border-radius: 9px; }
 .btn.wide { width: 100%; margin-top: 10px; }
+a.btn { display: inline-block; text-align: center; text-decoration: none; }
 .btn.live { border-color: rgba(61, 220, 151, 0.6); color: var(--ok); background: rgba(61, 220, 151, 0.08); }
 .btn.active { border-color: var(--danger); color: var(--danger); background: rgba(255, 92, 122, 0.08); }
 

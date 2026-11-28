@@ -69,6 +69,7 @@ const state = {
   videoMuted: false,
   mic: { stream: null, on: false },
   deafened: false,
+  audioBlockedNotified: false,
   pcs: new Map(),
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
   audioUnlocked: false,
@@ -261,7 +262,7 @@ function handleMessage(message) {
       if (isNewSession) resetVoice();
 
       showApp();
-      $('#room-code').textContent = message.room;
+      $('#room-code').textContent = 'общая';
       renderPeers();
 
       if (message.video) {
@@ -279,9 +280,9 @@ function handleMessage(message) {
         updatePlayUi();
       }
 
-      if (state.mic.on) {
-        for (const peer of state.peers.values()) addLocalTracks(ensurePeer(peer.id));
-      }
+      // Прогреваем соединения заранее, чтобы звук пошёл сразу после
+      // включения микрофона, а не через несколько секунд на ICE/TURN.
+      for (const peer of state.peers.values()) primePeer(ensurePeer(peer.id), peer.id);
       if (state.mic.stream) {
         send({ type: 'presence', mic: state.mic.on, muted: state.deafened });
       }
@@ -297,7 +298,7 @@ function handleMessage(message) {
       if (!peer || peer.id === state.id) break;
       state.peers.set(peer.id, peer);
       renderPeers();
-      if (state.mic.on) addLocalTracks(ensurePeer(peer.id));
+      primePeer(ensurePeer(peer.id), peer.id);
       break;
     }
 
@@ -454,7 +455,7 @@ function setSyncNote(text) {
 /* ------------------------------------------------------------------ */
 
 function showApp() {
-  $('#lobby').classList.add('hidden');
+  $('#left-screen')?.classList.add('hidden');
   $('#app').classList.remove('hidden');
 }
 
@@ -640,7 +641,7 @@ function bindControls() {
     } catch {
       /* ignore */
     }
-    location.href = location.pathname;
+    location.href = `${location.pathname}?left=1`;
   });
 
   document.addEventListener('visibilitychange', () => {
@@ -649,7 +650,7 @@ function bindControls() {
   });
 
   $('#copy-link').addEventListener('click', async () => {
-    const link = `${location.origin}${location.pathname}?room=${encodeURIComponent(state.room)}`;
+    const link = `${location.origin}${location.pathname}`;
     try {
       await navigator.clipboard.writeText(link);
       toast('Ссылка-приглашение скопирована');
@@ -680,7 +681,8 @@ function bindControls() {
 
   $('#voice-reconnect').addEventListener('click', reconnectVoice);
 
-  document.addEventListener('pointerdown', unlockAudio, { capture: true, once: true });
+  // Не once: если звук заблокировали, следующий же клик его разблокирует.
+  document.addEventListener('pointerdown', unlockAudio, { capture: true });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1298,9 +1300,16 @@ function ensurePeer(peerId) {
     const stream = event.streams[0];
     if (stream) audio.srcObject = stream;
     audio.muted = state.deafened;
-    audio.play().catch(() => {
-      /* включится после жеста пользователя */
-    });
+    audio.play()
+      .then(() => {
+        state.audioBlockedNotified = false;
+      })
+      .catch(() => {
+        if (!state.audioBlockedNotified) {
+          state.audioBlockedNotified = true;
+          toast('Браузер заблокировал звук. Нажмите «Включить звук голосового чата».', 5000);
+        }
+      });
     updateVoiceStatus();
   };
 
@@ -1347,7 +1356,7 @@ function attemptIceRestart(peerId) {
     // Последняя попытка — собрать соединение заново.
     closePeer(peerId);
     const fresh = ensurePeer(peerId);
-    primePeer(fresh);
+    primePeer(fresh, peerId);
     updateVoiceStatus();
     return;
   }
@@ -1389,7 +1398,7 @@ function reconnectVoice() {
     let entry = state.pcs.get(peerId);
     if (!entry) {
       entry = ensurePeer(peerId);
-      primePeer(entry);
+      primePeer(entry, peerId);
       touched++;
       continue;
     }
@@ -1439,11 +1448,15 @@ function addLocalTracks(entry) {
   }
 }
 
-function primePeer(entry) {
+function primePeer(entry, peerId) {
   if (!entry) return;
   if (state.mic.on) {
     addLocalTracks(entry);
-  } else if (!entry.pc.getTransceivers().length) {
+    return;
+  }
+  // Прогрев делает только «неполит»-сторона, иначе оба шлют offer
+  // одновременно, и при включении микрофонов звук может пойти в одну сторону.
+  if (!entry.pc.getTransceivers().length && String(state.id) < String(peerId)) {
     try {
       entry.pc.addTransceiver('audio', { direction: 'recvonly' });
     } catch {
@@ -1674,47 +1687,39 @@ setInterval(() => {
 /*  Лобби и запуск                                                     */
 /* ------------------------------------------------------------------ */
 
-function joinFromLobby() {
-  const name = $('#lobby-name').value.trim() || 'Гость';
-  let room = $('#lobby-room').value.trim().toLowerCase() || randomRoom();
-  room = room.replace(/\s+/g, '-').slice(0, 32);
-
-  state.name = name;
-  state.room = room;
-  localStorage.setItem('synchro-name', name);
-
-  const url = new URL(location.href);
-  url.searchParams.set('room', room);
-  history.replaceState(null, '', url);
-
-  connect();
-}
-
-(function init() {
+(async function init() {
   const params = new URLSearchParams(location.search);
-  const roomFromUrl = params.get('room') || '';
 
-  $('#lobby-name').value = localStorage.getItem('synchro-name') || '';
-  $('#lobby-room').value = roomFromUrl || randomRoom();
+  if (params.has('left')) {
+    $('#left-screen').classList.remove('hidden');
+    return;
+  }
 
-  $('#lobby-join').addEventListener('click', joinFromLobby);
-  $('#lobby-name').addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') joinFromLobby();
-  });
-  $('#lobby-room').addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') joinFromLobby();
-  });
+  // Имя не спрашиваем: у каждого свой случайный «Гость-xxxx»,
+  // чтобы два человека не сливались в одинаковые подписи.
+  state.name = `Гость-${Math.random().toString(36).slice(2, 6)}`;
+  state.room = 'main';
 
   updateVolUi();
   updateMicUi();
   bindControls();
+  showApp();
+  $('#room-code').textContent = 'общая';
 
-  fetch('/api/config')
-    .then((response) => response.json())
-    .then((config) => {
-      if (Array.isArray(config.iceServers) && config.iceServers.length) {
-        state.iceServers = config.iceServers;
-      }
-    })
-    .catch(() => { /* остаёмся на STUN по умолчанию */ });
+  // Важно: TURN-конфиг должен быть получен до подключения к комнате,
+  // иначе прогретый PeerConnection соберётся только со STUN.
+  try {
+    const response = await fetch('/api/config', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(8000),
+    });
+    const config = await response.json();
+    if (Array.isArray(config.iceServers) && config.iceServers.length) {
+      state.iceServers = config.iceServers;
+    }
+  } catch {
+    /* остаёмся на STUN по умолчанию */
+  }
+
+  connect();
 })();
