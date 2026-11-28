@@ -9,7 +9,7 @@
 const { spawn } = require('node:child_process');
 
 const PORT = Number(process.env.PORT) || 3000;
-const SUBDOMAIN = process.env.SUBDOMAIN || 'synchroparty7f3k';
+const SUBDOMAIN = process.env.SUBDOMAIN || 'synchro2people7f3k';
 const EXPECTED_URL = `https://${SUBDOMAIN}.loca.lt`;
 const EXPECTED_HOST = `${SUBDOMAIN}.loca.lt`;
 

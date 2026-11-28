@@ -678,6 +678,8 @@ function bindControls() {
     toast('Звук голосового чата включён');
   });
 
+  $('#voice-reconnect').addEventListener('click', reconnectVoice);
+
   document.addEventListener('pointerdown', unlockAudio, { capture: true, once: true });
 }
 
@@ -1270,6 +1272,8 @@ function ensurePeer(peerId) {
     polite: String(state.id) > String(peerId),
     makingOffer: false,
     ignoreOffer: false,
+    restartAttempts: 0,
+    restartTimer: null,
   };
   state.pcs.set(peerId, entry);
 
@@ -1297,15 +1301,134 @@ function ensurePeer(peerId) {
     audio.play().catch(() => {
       /* включится после жеста пользователя */
     });
+    updateVoiceStatus();
   };
 
   pc.onconnectionstatechange = () => {
+    if (state.pcs.get(peerId) !== entry) return;
+
+    if (pc.connectionState === 'connected') {
+      clearTimeout(entry.restartTimer);
+      entry.restartAttempts = 0;
+      updateVoiceStatus();
+      return;
+    }
+
     if (pc.connectionState === 'failed') {
-      toast(`Голос с ${peerName(peerId)} не пробился. Скорее всего, мешает сеть.`, 5000);
+      updateVoiceStatus();
+      attemptIceRestart(peerId);
+      return;
+    }
+
+    if (pc.connectionState === 'disconnected') {
+      updateVoiceStatus();
+      clearTimeout(entry.restartTimer);
+      entry.restartTimer = setTimeout(() => {
+        if (state.pcs.get(peerId) === entry && pc.connectionState !== 'connected') {
+          attemptIceRestart(peerId);
+        }
+      }, 5000);
     }
   };
 
   return entry;
+}
+
+function attemptIceRestart(peerId) {
+  const entry = state.pcs.get(peerId);
+  if (!entry) return;
+
+  const { pc } = entry;
+  if (pc.connectionState === 'connected') return;
+
+  entry.restartAttempts = (entry.restartAttempts || 0) + 1;
+
+  if (entry.restartAttempts > 3) {
+    // Последняя попытка — собрать соединение заново.
+    closePeer(peerId);
+    const fresh = ensurePeer(peerId);
+    primePeer(fresh);
+    updateVoiceStatus();
+    return;
+  }
+
+  if (entry.restartAttempts === 1) {
+    toast(`Голос с ${peerName(peerId)} сорвался. Переподключаю…`, 3000);
+  }
+
+  try {
+    pc.restartIce();
+  } catch {
+    /* ignore */
+  }
+
+  clearTimeout(entry.restartTimer);
+  entry.restartTimer = setTimeout(() => {
+    if (state.pcs.get(peerId) === entry && pc.connectionState !== 'connected') {
+      attemptIceRestart(peerId);
+    }
+  }, 4000);
+}
+
+function reconnectVoice() {
+  if (!state.room) return;
+
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+    toast('Связь с сервером потеряна, переподключаюсь…');
+    connect();
+    return;
+  }
+
+  if (!state.peers.size) {
+    toast('В комнате пока никого нет.');
+    return;
+  }
+
+  let touched = 0;
+  for (const peerId of state.peers.keys()) {
+    let entry = state.pcs.get(peerId);
+    if (!entry) {
+      entry = ensurePeer(peerId);
+      primePeer(entry);
+      touched++;
+      continue;
+    }
+
+    entry.restartAttempts = 0;
+    clearTimeout(entry.restartTimer);
+    try {
+      entry.pc.restartIce();
+      touched++;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  if (touched) {
+    toast('Переподключаю голос…', 2500);
+  } else {
+    toast('Микрофон выключен — включите его, чтобы говорить.');
+  }
+  updateVoiceStatus();
+}
+
+function updateVoiceStatus() {
+  const el = document.querySelector('#voice-status');
+  if (!el) return;
+
+  if (!state.pcs.size) {
+    el.textContent = state.mic.on ? 'Голос: микрофон включён, жду собеседника.' : '';
+    return;
+  }
+
+  const states = [...state.pcs.values()].map((entry) => entry.pc.connectionState);
+  if (states.includes('failed')) {
+    el.textContent = 'Голос: не пробилось. Нажмите «Переподключить голос».';
+  } else if (states.every((value) => value === 'connected')) {
+    el.textContent = 'Голос: соединение установлено.';
+  } else {
+    el.textContent = 'Голос: подключаюсь…';
+  }
 }
 
 function addLocalTracks(entry) {
@@ -1313,6 +1436,19 @@ function addLocalTracks(entry) {
   for (const track of state.mic.stream.getAudioTracks()) {
     const exists = entry.pc.getSenders().some((sender) => sender.track === track);
     if (!exists) entry.pc.addTrack(track, state.mic.stream);
+  }
+}
+
+function primePeer(entry) {
+  if (!entry) return;
+  if (state.mic.on) {
+    addLocalTracks(entry);
+  } else if (!entry.pc.getTransceivers().length) {
+    try {
+      entry.pc.addTransceiver('audio', { direction: 'recvonly' });
+    } catch {
+      /* ignore */
+    }
   }
 }
 
@@ -1349,6 +1485,7 @@ async function onVoiceSignal(from, data) {
 function closePeer(peerId) {
   const entry = state.pcs.get(peerId);
   if (!entry) return;
+  clearTimeout(entry.restartTimer);
   state.pcs.delete(peerId);
   try {
     entry.pc.close();
@@ -1356,10 +1493,12 @@ function closePeer(peerId) {
     /* ignore */
   }
   entry.audio.remove();
+  updateVoiceStatus();
 }
 
 function resetVoice() {
   for (const [peerId, entry] of state.pcs) {
+    clearTimeout(entry.restartTimer);
     try {
       entry.pc.close();
     } catch {
@@ -1368,6 +1507,7 @@ function resetVoice() {
     entry.audio.remove();
     state.pcs.delete(peerId);
   }
+  updateVoiceStatus();
 }
 
 async function toggleMic() {
@@ -1407,6 +1547,7 @@ async function toggleMic() {
 
   updateMicUi();
   renderPeers();
+  updateVoiceStatus();
   send({ type: 'presence', mic: state.mic.on, muted: state.deafened });
 }
 
@@ -1476,6 +1617,7 @@ function renderPeers() {
   }
 
   $('#peer-count').textContent = String(everyone.length);
+  updateVoiceStatus();
 }
 
 /* ------------------------------------------------------------------ */
