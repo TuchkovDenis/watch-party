@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Синхрон — смотрим вместе</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='86'%3E📺%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="lobby" class="lobby">
+    <div class="lobby-card">
+      <div class="brand big">▶ СИНХРОН</div>
+      <h1>Смотрим вместе</h1>
+      <p class="lead">
+        Киньте ссылку на YouTube, VK Video или Rutube — плеер, звук и пауза
+        у всех одновременно. Голосом болтайте прямо в комнате.
+      </p>
+
+      <label class="field">
+        <span>Как вас зовут</span>
+        <input id="lobby-name" maxlength="24" placeholder="Вася" autocomplete="nickname">
+      </label>
+
+      <label class="field">
+        <span>Комната</span>
+        <input id="lobby-room" maxlength="32" placeholder="диван-42" autocapitalize="off" spellcheck="false">
+      </label>
+
+      <button id="lobby-join" class="btn primary big-btn">Зайти в комнату</button>
+
+      <p class="hint">
+        Голосовой чат живёт только по защищённой ссылке (https) или на localhost.
+        Друзьям из другой сети дайте ссылку из туннеля — подробности в README.
+      </p>
+    </div>
+  </div>
+
+  <div id="app" class="app hidden">
+    <header class="topbar">
+      <div class="brand small">▶ СИНХРОН</div>
+
+      <div class="room-chip">
+        <span class="room-label">комната</span>
+        <span id="room-code" class="room-code">—</span>
+        <button id="copy-link" class="btn ghost tiny" type="button">Пригласить</button>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="conn-status" class="conn online" title="Связь с сервером"></span>
+        <button id="mic-btn" class="btn ghost" type="button">🎙 Включить микрофон</button>
+        <button id="deafen-btn" class="btn ghost icon" type="button" title="Заглушить голосовой чат">🔊</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="stage-col">
+        <div id="stage" class="stage">
+          <div id="player-host" class="player-host"></div>
+
+          <div id="stage-empty" class="stage-empty">
+            <div class="stage-empty-art">▶</div>
+            <p>Пока пусто. Вставьте ссылку на видео в панели справа.</p>
+            <p class="hint">YouTube • VK Video • Rutube</p>
+          </div>
+
+          <div id="resume-hint" class="resume-hint hidden">
+            <p>Браузер заблокировал автозапуск.</p>
+            <button class="btn primary" type="button">▶ Продолжить просмотр</button>
+          </div>
+        </div>
+
+        <div class="controls">
+          <button id="play-btn" class="btn play icon" type="button" disabled title="Играть / пауза">▶</button>
+          <span id="time-cur" class="time">0:00</span>
+          <input id="seek" class="range seek" type="range" min="0" max="0" value="0" step="0.1" disabled aria-label="Позиция видео">
+          <span id="time-dur" class="time">0:00</span>
+
+          <div class="vol">
+            <button id="vol-btn" class="btn icon" type="button" title="Звук видео">🔊</button>
+            <input id="volume" class="range volume" type="range" min="0" max="1" value="1" step="0.01" aria-label="Громкость видео">
+          </div>
+
+          <button id="fs-btn" class="btn icon" type="button" title="На весь экран">⛶</button>
+        </div>
+
+        <p id="sync-note" class="sync-note"></p>
+      </section>
+
+      <aside class="sidebar">
+        <section class="panel">
+          <h2>В комнате <span id="peer-count" class="count">1</span></h2>
+          <ul id="peers" class="peers"></ul>
+          <button id="listen-btn" class="btn ghost wide" type="button">🔈 Включить звук голосового чата</button>
+          <p class="hint">
+            Голос идёт напрямую между браузерами. Лучше в наушниках, иначе будет эхо.
+            Если кого-то не слышно — пусть проверит, что зашёл по той же https-ссылке.
+          </p>
+        </section>
+
+        <section class="panel">
+          <h2>Видео</h2>
+          <form id="load-form" class="load-form" autocomplete="off">
+            <input id="video-url" placeholder="https://youtu.be/…" aria-label="Ссылка на видео">
+            <button class="btn primary" type="submit">Включить</button>
+          </form>
+          <p id="load-error" class="error" role="alert"></p>
+          <p class="hint">Поддерживаются YouTube, VK Video (vk.com, vkvideo.ru) и Rutube.</p>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <div id="audios" class="audios" aria-hidden="true"></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

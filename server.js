@@ -1,0 +1,263 @@
+'use strict';
+
+const path = require('node:path');
+const http = require('node:http');
+const crypto = require('node:crypto');
+const express = require('express');
+const { WebSocketServer } = require('ws');
+
+const PORT = Number(process.env.PORT) || 3000;
+const MAX_CLIENTS_PER_ROOM = 16;
+const ROOM_TTL_MS = 3 * 60 * 60 * 1000;
+
+const app = express();
+app.disable('x-powered-by');
+app.use(express.static(path.join(__dirname, 'public')));
+
+app.get('/api/config', (req, res) => {
+  const iceServers = [
+    { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+  ];
+  if (process.env.TURN_URL) {
+    iceServers.push({
+      urls: process.env.TURN_URL.split(',').map((s) => s.trim()).filter(Boolean),
+      username: process.env.TURN_USER || '',
+      credential: process.env.TURN_PASS || '',
+    });
+  }
+  res.json({ iceServers });
+});
+
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server, maxPayload: 128 * 1024 });
+
+const rooms = new Map();
+
+function createRoom(id) {
+  return {
+    id,
+    state: { video: null, playing: false, position: 0, updatedAt: Date.now() },
+    clients: new Map(),
+    emptySince: null,
+  };
+}
+
+function getRoom(id) {
+  let room = rooms.get(id);
+  if (!room) {
+    room = createRoom(id);
+    rooms.set(id, room);
+  }
+  return room;
+}
+
+function snapshot(state) {
+  const position = state.playing
+    ? state.position + (Date.now() - state.updatedAt) / 1000
+    : state.position;
+  return { video: state.video, playing: state.playing, position: Math.max(0, position) };
+}
+
+function publicPeer(client) {
+  return { id: client.id, name: client.name, mic: !!client.mic, muted: !!client.muted };
+}
+
+function send(ws, message) {
+  if (ws.readyState === 1) ws.send(JSON.stringify(message));
+}
+
+function broadcast(room, message, exceptId) {
+  const data = JSON.stringify(message);
+  for (const client of room.clients.values()) {
+    if (client.id === exceptId) continue;
+    if (client.readyState === 1) client.send(data);
+  }
+}
+
+function cleanRoomId(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().toLowerCase().slice(0, 32);
+}
+
+function cleanName(raw) {
+  if (typeof raw !== 'string') return 'Гость';
+  const name = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 24);
+  return name || 'Гость';
+}
+
+function sanitizeVideo(video) {
+  if (!video || typeof video !== 'object') return null;
+  if (video.provider === 'youtube' && /^[\w-]{11}$/.test(String(video.id))) {
+    return { provider: 'youtube', id: String(video.id) };
+  }
+  if (video.provider === 'vk') {
+    const oid = String(video.oid ?? '');
+    const id = String(video.id ?? '');
+    if (!/^-?\d{1,20}$/.test(oid) || !/^\d{1,20}$/.test(id)) return null;
+    const result = { provider: 'vk', oid, id };
+    if (typeof video.hash === 'string' && /^[\w-]{1,80}$/.test(video.hash)) result.hash = video.hash;
+    return result;
+  }
+  if (video.provider === 'rutube' && /^[0-9a-f]{32}$/i.test(String(video.id))) {
+    return { provider: 'rutube', id: String(video.id).toLowerCase() };
+  }
+  return null;
+}
+
+function leaveRoom(ws) {
+  const room = ws.room;
+  if (!room) return;
+  room.clients.delete(ws.id);
+  ws.room = null;
+  if (room.clients.size === 0) room.emptySince = Date.now();
+  broadcast(room, { type: 'peer-left', id: ws.id });
+}
+
+wss.on('connection', (ws) => {
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+  ws.id = crypto.randomBytes(4).toString('hex');
+  ws.room = null;
+  ws.name = 'Гость';
+  ws.mic = false;
+  ws.muted = false;
+
+  ws.on('message', (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(String(raw));
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg.type !== 'string') return;
+
+    if (msg.type === 'hello') {
+      const roomId = cleanRoomId(msg.room) || 'lobby';
+      const room = getRoom(roomId);
+      if (room.clients.size >= MAX_CLIENTS_PER_ROOM) {
+        send(ws, { type: 'error', message: 'В комнате уже максимум 16 человек.' });
+        return;
+      }
+      leaveRoom(ws);
+      ws.name = cleanName(msg.name);
+      ws.room = room;
+      room.emptySince = null;
+      room.clients.set(ws.id, ws);
+
+      const state = snapshot(room.state);
+      const peers = [...room.clients.values()]
+        .filter((client) => client.id !== ws.id)
+        .map(publicPeer);
+
+      send(ws, {
+        type: 'welcome',
+        id: ws.id,
+        room: roomId,
+        name: ws.name,
+        peers,
+        ...state,
+      });
+      broadcast(room, { type: 'peer-joined', peer: publicPeer(ws) }, ws.id);
+      return;
+    }
+
+    const room = ws.room;
+    if (!room) return;
+
+    if (msg.type === 'load') {
+      const video = sanitizeVideo(msg.video);
+      if (!video) {
+        send(ws, { type: 'error', message: 'Не понял ссылку на видео.' });
+        return;
+      }
+      room.state = { video, playing: false, position: 0, updatedAt: Date.now() };
+      broadcast(room, { type: 'sync', ...snapshot(room.state), action: 'load', by: ws.name });
+      return;
+    }
+
+    if (msg.type === 'control') {
+      const state = room.state;
+      if (!state.video) return;
+      const action = msg.action;
+      if (!['play', 'pause', 'seek'].includes(action)) return;
+
+      const requested = Number(msg.position);
+      const projected = state.playing
+        ? Math.max(0, state.position + (Date.now() - state.updatedAt) / 1000)
+        : state.position;
+      const position = Number.isFinite(requested)
+        ? Math.max(0, Math.min(requested, 60 * 60 * 24))
+        : projected;
+
+      if (action === 'play') {
+        state.position = position;
+        state.playing = true;
+        state.updatedAt = Date.now();
+      } else if (action === 'pause') {
+        state.position = position;
+        state.playing = false;
+        state.updatedAt = Date.now();
+      } else {
+        state.position = position;
+        state.updatedAt = Date.now();
+      }
+
+      broadcast(room, {
+        type: 'sync',
+        ...snapshot(state),
+        action,
+        by: ws.name,
+      });
+      return;
+    }
+
+    if (msg.type === 'presence') {
+      ws.mic = !!msg.mic;
+      ws.muted = !!msg.muted;
+      broadcast(room, { type: 'peer-state', id: ws.id, mic: ws.mic, muted: ws.muted });
+      return;
+    }
+
+    if (msg.type === 'voice') {
+      const target = room.clients.get(String(msg.target || ''));
+      if (!target || target === ws) return;
+      const data = msg.data;
+      if (!data || typeof data !== 'object') return;
+      send(target, { type: 'voice', from: ws.id, data });
+    }
+  });
+
+  ws.on('close', () => leaveRoom(ws));
+  ws.on('error', () => leaveRoom(ws));
+});
+
+const keepAlive = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (ws.isAlive === false) {
+      ws.terminate();
+      continue;
+    }
+    ws.isAlive = false;
+    try {
+      ws.ping();
+    } catch {
+      /* ignore */
+    }
+  }
+}, 25_000);
+wss.on('close', () => clearInterval(keepAlive));
+
+const cleanup = setInterval(() => {
+  const cutoff = Date.now() - ROOM_TTL_MS;
+  for (const [id, room] of rooms) {
+    if (room.clients.size === 0 && room.emptySince && room.emptySince < cutoff) {
+      rooms.delete(id);
+    }
+  }
+}, 10 * 60 * 1000);
+cleanup.unref();
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Синхрон запущен: http://localhost:${PORT}`);
+  console.log('Друзьям за пределами домашней сети нужен туннель — см. README.md');
+});
