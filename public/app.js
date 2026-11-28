@@ -646,8 +646,23 @@ function bindControls() {
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden || !state.room) return;
+    unlockAudio();
     if (!state.ws || state.ws.readyState === WebSocket.CLOSED) connect();
   });
+
+  window.addEventListener('focus', unlockAudio);
+
+  // Периодически дожимаем звук: если браузер разблокировал автоплей
+  // после действия пользователя, аудио поднимется без перезагрузки.
+  setInterval(() => {
+    if (state.deafened) return;
+    for (const entry of state.pcs.values()) {
+      if (entry.audio.srcObject && entry.audio.paused) {
+        entry.audio.play().catch(() => {});
+      }
+    }
+    updateVoiceStatus();
+  }, 2500);
 
   $('#copy-link').addEventListener('click', async () => {
     const link = `${location.origin}${location.pathname}`;
@@ -1297,8 +1312,9 @@ function ensurePeer(peerId) {
   };
 
   pc.ontrack = (event) => {
-    const stream = event.streams[0];
-    if (stream) audio.srcObject = stream;
+    // В некоторых браузерах (Яндекс, Safari) трек приходит без streams[0].
+    // Тогда собираем поток вручную, иначе аудиоэлемент останется пустым.
+    audio.srcObject = event.streams[0] || new MediaStream([event.track]);
     audio.muted = state.deafened;
     audio.play()
       .then(() => {
@@ -1430,11 +1446,16 @@ function updateVoiceStatus() {
     return;
   }
 
-  const states = [...state.pcs.values()].map((entry) => entry.pc.connectionState);
+  const entries = [...state.pcs.values()];
+  const states = entries.map((entry) => entry.pc.connectionState);
+  const audioBlocked = entries.some((entry) => entry.audio.srcObject && entry.audio.paused && !state.deafened);
+
   if (states.includes('failed')) {
     el.textContent = 'Голос: не пробилось. Нажмите «Переподключить голос».';
   } else if (states.every((value) => value === 'connected')) {
-    el.textContent = 'Голос: соединение установлено.';
+    el.textContent = audioBlocked
+      ? 'Голос: связь есть, но звук заблокирован — нажмите «Включить звук голосового чата».'
+      : 'Голос: соединение установлено.';
   } else {
     el.textContent = 'Голос: подключаюсь…';
   }
@@ -1576,10 +1597,13 @@ function unlockAudio() {
   state.audioUnlocked = true;
   for (const entry of state.pcs.values()) {
     entry.audio.muted = state.deafened;
-    entry.audio.play().catch(() => {
-      /* ignore */
-    });
+    if (entry.audio.srcObject && !state.deafened) {
+      entry.audio.play().catch(() => {
+        /* браузер всё ещё блокирует — попробуем на следующем клике */
+      });
+    }
   }
+  updateVoiceStatus();
 }
 
 function updateMicUi() {
