@@ -2090,9 +2090,15 @@ setInterval(() => {
       player.seek(expected);
     }
 
-    if (!player.isPlaying() && !player.isAd?.() && now() - state.anchorAt > 4000 && !beyondEnd) {
+    if (
+      player.provider !== 'twitch'
+      && !player.isPlaying()
+      && !player.isAd?.()
+      && now() - state.anchorAt > 4000
+      && !beyondEnd
+    ) {
       $('#resume-hint').classList.remove('hidden');
-    } else if (player.isPlaying() || player.isAd?.()) {
+    } else if (player.isPlaying() || player.isAd?.() || player.provider === 'twitch') {
       $('#resume-hint').classList.add('hidden');
     }
   }
