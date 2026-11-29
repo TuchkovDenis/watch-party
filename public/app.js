@@ -603,6 +603,10 @@ function mountVideo(video) {
     state.player = impl;
     impl.setVolume(state.volume);
     impl.setMuted(state.videoMuted);
+
+    if (video.provider === 'twitch' && video.kind === 'video') {
+      toast('Если Twitch просит подтвердить возраст — нажмите «Начать просмотр» внутри плеера.', 8000);
+    }
     impl.readyPromise.then(() => {
       if (state.player === impl) $('#play-btn').disabled = false;
     });
