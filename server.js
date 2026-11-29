@@ -146,6 +146,16 @@ function sanitizeVideo(video) {
   if (video.provider === 'rutube' && /^[0-9a-f]{32}$/i.test(String(video.id))) {
     return { provider: 'rutube', id: String(video.id).toLowerCase() };
   }
+  if (video.provider === 'twitch') {
+    const id = String(video.id || '');
+    if (video.kind === 'channel' && /^[a-z0-9_]{1,25}$/i.test(id)) {
+      return { provider: 'twitch', kind: 'channel', id: id.toLowerCase() };
+    }
+    if (video.kind === 'video' && /^\d{1,20}$/.test(id)) {
+      return { provider: 'twitch', kind: 'video', id };
+    }
+    return null;
+  }
   return null;
 }
 

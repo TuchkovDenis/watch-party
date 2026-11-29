@@ -113,6 +113,36 @@ function parseVideoUrl(raw) {
     return id && YT_ID.test(id) ? { provider: 'youtube', id } : null;
   }
 
+  if (host === 'twitch.tv' || host.endsWith('.twitch.tv')) {
+    if (host === 'clips.twitch.tv') return null;
+
+    if (host === 'player.twitch.tv') {
+      const channel = url.searchParams.get('channel');
+      const video = url.searchParams.get('video');
+      if (channel && /^[a-z0-9_]{1,25}$/i.test(channel)) {
+        return { provider: 'twitch', kind: 'channel', id: channel.toLowerCase() };
+      }
+      if (video && /^\d{1,20}$/.test(video)) {
+        return { provider: 'twitch', kind: 'video', id: video };
+      }
+      return null;
+    }
+
+    const parts = url.pathname.split('/').filter(Boolean);
+    if (parts[0] === 'videos' && parts[1] && /^\d{1,20}$/.test(parts[1])) {
+      return { provider: 'twitch', kind: 'video', id: parts[1] };
+    }
+
+    const reserved = new Set([
+      'directory', 'settings', 'downloads', 'subscriptions', 'wallet', 'drops',
+      'friends', 'inventory', 'search', 'turbo', 'jobs', 'store', 'p',
+    ]);
+    if (parts[0] && /^[a-z0-9_]{1,25}$/i.test(parts[0]) && !reserved.has(parts[0].toLowerCase())) {
+      return { provider: 'twitch', kind: 'channel', id: parts[0].toLowerCase() };
+    }
+    return null;
+  }
+
   if (host === 'vk.com' || host === 'vk.ru' || host === 'vkvideo.ru' || host.endsWith('.vk.com') || host.endsWith('.vkvideo.ru')) {
     if (url.pathname === '/video_ext.php') {
       const oid = url.searchParams.get('oid');
@@ -145,7 +175,7 @@ function parseVideoUrl(raw) {
 
 function videoKey(video) {
   if (!video) return '';
-  return `${video.provider}:${video.oid ?? ''}:${video.id ?? ''}`;
+  return `${video.provider}:${video.kind ?? ''}:${video.oid ?? ''}:${video.id ?? ''}`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -381,15 +411,21 @@ function applySync(message) {
   }
 }
 
+function isLiveVideo() {
+  return state.video?.provider === 'twitch' && state.video.kind === 'channel';
+}
+
 function syncPlayerToState() {
   const player = state.player;
   if (!player) return;
+  const live = isLiveVideo();
+
   if (state.playing) {
-    if (Math.abs(player.getTime() - state.anchorPos) > 0.8) player.seek(state.anchorPos);
+    if (!live && Math.abs(player.getTime() - state.anchorPos) > 0.8) player.seek(state.anchorPos);
     player.play();
   } else {
     player.pause();
-    if (Math.abs(player.getTime() - state.anchorPos) > 0.8) player.seek(state.anchorPos);
+    if (!live && Math.abs(player.getTime() - state.anchorPos) > 0.8) player.seek(state.anchorPos);
   }
 }
 
@@ -448,6 +484,7 @@ function playerEvent(kind, time) {
     if (!state.playing) return;
     sendControl('pause', position);
   } else if (kind === 'seeked') {
+    if (isLiveVideo()) return;
     sendControl('seek', position);
   }
 }
@@ -573,7 +610,7 @@ function updatePlayUi() {
   const button = $('#play-btn');
   const playing = state.player && state.player.isReady?.() ? state.player.isPlaying() : state.playing;
   button.textContent = playing ? '⏸' : '▶';
-  button.disabled = !state.video || !state.player;
+  button.disabled = !state.video || !state.player || !state.player.isReady?.();
 }
 
 function resumeLocalPlayback() {
@@ -588,6 +625,12 @@ function resumeLocalPlayback() {
 }
 
 function updateDurationUi() {
+  if (isLiveVideo()) {
+    $('#seek').disabled = true;
+    $('#time-dur').textContent = 'LIVE';
+    return;
+  }
+
   const duration = state.duration || 0;
   const seek = $('#seek');
   if (duration > 0) {
@@ -600,6 +643,13 @@ function updateDurationUi() {
 }
 
 function updateTimeUi(time, duration) {
+  if (isLiveVideo()) {
+    $('#seek').disabled = true;
+    $('#time-cur').textContent = 'LIVE';
+    $('#time-dur').textContent = '';
+    return;
+  }
+
   if (!Number.isFinite(time)) time = 0;
   const total = Number.isFinite(duration) && duration > 0 ? duration : state.duration;
 
@@ -649,7 +699,7 @@ function bindControls() {
 
   $('#seek').addEventListener('change', () => {
     state.dragging = false;
-    if (!state.player) return;
+    if (!state.player || isLiveVideo()) return;
     const time = Number($('#seek').value);
     state.player.seek(time);
     sendControl('seek', time);
@@ -741,7 +791,7 @@ function bindControls() {
     const parsed = parseVideoUrl($('#video-url').value);
     const error = $('#load-error');
     if (!parsed) {
-      error.textContent = 'Не узнаю ссылку. Нужен YouTube, VK Video или Rutube.';
+      error.textContent = 'Не узнаю ссылку. Нужен YouTube, VK Video, Rutube или Twitch.';
       return;
     }
     error.textContent = '';
@@ -770,6 +820,7 @@ function createPlayer(video, host, hooks) {
   if (video.provider === 'youtube') return createYouTubePlayer(video, host, hooks);
   if (video.provider === 'vk') return createVkPlayer(video, host, hooks);
   if (video.provider === 'rutube') return createRutubePlayer(video, host, hooks);
+  if (video.provider === 'twitch') return createTwitchPlayer(video, host, hooks);
   throw new Error(`Unknown provider: ${video.provider}`);
 }
 
@@ -1322,6 +1373,233 @@ function createRutubePlayer(video, host, hooks) {
   };
 }
 
+/* ---------- Twitch ---------- */
+
+let twitchApiPromise = null;
+
+function loadTwitchApi() {
+  if (window.Twitch && window.Twitch.Player) return Promise.resolve();
+  if (!twitchApiPromise) {
+    twitchApiPromise = new Promise((resolve, reject) => {
+      const tag = document.createElement('script');
+      tag.src = 'https://player.twitch.tv/js/embed/v1.js';
+      tag.onload = () => resolve();
+      tag.onerror = () => reject(new Error('Twitch API failed'));
+      document.head.append(tag);
+    });
+  }
+  return twitchApiPromise;
+}
+
+function createTwitchPlayer(video, host, hooks) {
+  let destroyed = false;
+  let player = null;
+  let ready = false;
+  let localPlaying = false;
+  let duration = 0;
+  let volume = state.volume;
+  let muted = state.videoMuted;
+  let failTimer = null;
+  let readyPoll = null;
+
+  let resolveReady;
+  const readyPromise = new Promise((resolve) => { resolveReady = resolve; });
+
+  function safeTime() {
+    try {
+      return Number(player?.getCurrentTime()) || 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function playerDuration() {
+    if (video.kind === 'channel') return 0;
+    try {
+      return Number(player?.getDuration()) || duration || 0;
+    } catch {
+      return duration || 0;
+    }
+  }
+
+  loadTwitchApi()
+    .then(() => {
+      if (destroyed) return;
+      host.innerHTML = '';
+
+      const mount = document.createElement('div');
+      mount.id = `twitch-player-${Date.now()}`;
+      mount.style.width = '100%';
+      mount.style.height = '100%';
+      host.append(mount);
+
+      const options = {
+        width: '100%',
+        height: '100%',
+        parent: [location.hostname],
+        autoplay: false,
+        controls: true,
+        muted: false,
+      };
+      if (video.kind === 'channel') options.channel = video.id;
+      else options.video = video.id;
+
+      try {
+        player = new window.Twitch.Player(mount.id, options);
+      } catch {
+        hooks.onError?.('Twitch-плеер не создался. Проверьте ссылку.');
+        return;
+      }
+
+      const markReady = () => {
+        if (ready || destroyed) return;
+        ready = true;
+        clearTimeout(failTimer);
+        clearInterval(readyPoll);
+        try {
+          player.setVolume(clamp(volume, 0, 1));
+          player.setMuted(muted);
+          duration = Number(player.getDuration()) || 0;
+        } catch {
+          /* ignore */
+        }
+        resolveReady();
+        hooks.onReady?.();
+      };
+
+      const on = (event, handler) => {
+        if (!event) return;
+        try {
+          player.addEventListener(event, handler);
+        } catch {
+          /* ignore */
+        }
+      };
+
+      on(window.Twitch.Player.READY, markReady);
+      on(window.Twitch.Player.PLAY, () => {
+        if (destroyed) return;
+        localPlaying = true;
+        markReady();
+        hooks.onEvent?.('playing', safeTime());
+      });
+      on(window.Twitch.Player.PAUSE, () => {
+        if (destroyed) return;
+        markReady();
+        localPlaying = false;
+        hooks.onEvent?.('paused', safeTime());
+      });
+      on(window.Twitch.Player.ENDED, () => {
+        if (destroyed) return;
+        localPlaying = false;
+        hooks.onEvent?.('ended', playerDuration() || safeTime());
+      });
+      on(window.Twitch.Player.SEEK, () => {
+        if (destroyed) return;
+        markReady();
+        hooks.onEvent?.('seeked', safeTime());
+      });
+      on(window.Twitch.Player.ERROR, () => {
+        if (!destroyed) hooks.onError?.('Twitch не смог запустить это видео.');
+      });
+      on(window.Twitch.Player.PLAYBACK_BLOCKED, () => {
+        if (!destroyed) hooks.onError?.('Браузер заблокировал автозапуск Twitch. Нажмите play.');
+      });
+
+      // READY иногда прилетает раньше, чем мы успеваем подписаться.
+      // Опрашиваем API, пока он не начнёт отдавать статистику.
+      readyPoll = setInterval(() => {
+        if (ready || destroyed) {
+          clearInterval(readyPoll);
+          return;
+        }
+        try {
+          const stats = player.getPlaybackStats?.();
+          if (stats && typeof stats === 'object') markReady();
+        } catch {
+          /* ещё не готов */
+        }
+      }, 800);
+
+      failTimer = setTimeout(() => {
+        if (!ready && !destroyed) {
+          hooks.onError?.('Twitch не ответил. Возможно, канал офлайн или запрещено встраивание.');
+        }
+      }, 15000);
+    })
+    .catch(() => {
+      if (!destroyed) hooks.onError?.('Не загрузился Twitch API. Проверьте блокировщики.');
+    });
+
+  return {
+    provider: 'twitch',
+    readyPromise,
+    isReady: () => ready && !destroyed,
+    play: () => readyPromise.then(() => {
+      if (!destroyed) {
+        try {
+          player.play();
+        } catch {
+          /* ignore */
+        }
+      }
+    }),
+    pause: () => readyPromise.then(() => {
+      if (!destroyed) {
+        try {
+          player.pause();
+        } catch {
+          /* ignore */
+        }
+      }
+    }),
+    seek: (time) => readyPromise.then(() => {
+      if (destroyed || video.kind === 'channel') return;
+      try {
+        player.seek(Math.max(0, time));
+      } catch {
+        /* ignore */
+      }
+    }),
+    getTime: () => (ready ? safeTime() : 0),
+    getDuration: () => (ready ? playerDuration() : 0),
+    isPlaying: () => ready && !destroyed && localPlaying,
+    isAd: () => false,
+    setVolume: (value) => {
+      volume = clamp(value, 0, 1);
+      if (ready && !destroyed) {
+        try {
+          player.setVolume(volume);
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    setMuted: (value) => {
+      muted = Boolean(value);
+      if (ready && !destroyed) {
+        try {
+          player.setMuted(muted);
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    destroy: () => {
+      destroyed = true;
+      clearTimeout(failTimer);
+      clearInterval(readyPoll);
+      try {
+        player?.destroy?.();
+      } catch {
+        /* ignore */
+      }
+      player = null;
+      host.innerHTML = '';
+    },
+  };
+}
+
 /* ------------------------------------------------------------------ */
 /*  Голосовой чат (WebRTC mesh)                                        */
 /* ------------------------------------------------------------------ */
@@ -1763,11 +2041,14 @@ setInterval(() => {
   }
 
   if (state.pendingSync && ready) {
+    const live = isLiveVideo();
     const expected = state.anchorPos + (now() - state.anchorAt) / 1000;
     const tolerance = player.provider === 'rutube' ? 2.5 : player.provider === 'vk' ? 2.2 : 1.6;
-    const matched = state.playing
-      ? player.isPlaying() && Math.abs(player.getTime() - expected) <= tolerance + 0.8
-      : !player.isPlaying() && Math.abs(player.getTime() - state.anchorPos) <= 1.2;
+    const matched = live
+      ? (state.playing ? player.isPlaying() : !player.isPlaying())
+      : state.playing
+        ? player.isPlaying() && Math.abs(player.getTime() - expected) <= tolerance + 0.8
+        : !player.isPlaying() && Math.abs(player.getTime() - state.anchorPos) <= 1.2;
     const timedOut = !player.isAd?.() && now() - state.pendingSince > 8000;
     if (matched || timedOut) state.pendingSync = false;
   }
@@ -1779,7 +2060,7 @@ setInterval(() => {
     const inAd = Boolean(player.isAd?.()) || (player.provider === 'youtube' && actual < 45 && expected > actual + 45);
     const beyondEnd = state.duration > 0 && expected > state.duration - 0.4;
 
-    if (player.isPlaying() && !inAd && !beyondEnd && Math.abs(actual - expected) > tolerance) {
+    if (player.isPlaying() && !inAd && !beyondEnd && !isLiveVideo() && Math.abs(actual - expected) > tolerance) {
       player.seek(expected);
     }
 
