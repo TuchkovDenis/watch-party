@@ -77,6 +77,7 @@ const state = {
 
 let noteTimer = null;
 let lastProgressSample = null;
+let lastDriftSeekAt = 0;
 
 /* ------------------------------------------------------------------ */
 /*  Разбор ссылок                                                      */
@@ -420,12 +421,14 @@ function syncPlayerToState() {
   if (!player) return;
   const live = isLiveVideo();
 
+  const seekThreshold = player.provider === 'twitch' ? 2.5 : 0.8;
+
   if (state.playing) {
-    if (!live && Math.abs(player.getTime() - state.anchorPos) > 0.8) player.seek(state.anchorPos);
+    if (!live && Math.abs(player.getTime() - state.anchorPos) > seekThreshold) player.seek(state.anchorPos);
     player.play();
   } else {
     player.pause();
-    if (!live && Math.abs(player.getTime() - state.anchorPos) > 0.8) player.seek(state.anchorPos);
+    if (!live && Math.abs(player.getTime() - state.anchorPos) > seekThreshold) player.seek(state.anchorPos);
   }
 }
 
@@ -567,6 +570,7 @@ function destroyPlayer() {
 function mountVideo(video) {
   destroyPlayer();
   lastProgressSample = null;
+  lastDriftSeekAt = 0;
 
   state.video = video;
   state.duration = 0;
@@ -1401,6 +1405,7 @@ function createTwitchPlayer(video, host, hooks) {
   let muted = state.videoMuted;
   let failTimer = null;
   let readyPoll = null;
+  let seekSuppressUntil = 0;
 
   let resolveReady;
   const readyPromise = new Promise((resolve) => { resolveReady = resolve; });
@@ -1497,6 +1502,9 @@ function createTwitchPlayer(video, host, hooks) {
       on(window.Twitch.Player.SEEK, () => {
         if (destroyed) return;
         markReady();
+        // SEEK от нашей же программной перемотки приходит с задержкой.
+        // Не транслируем его обратно в комнату, иначе получается петля.
+        if (performance.now() < seekSuppressUntil) return;
         hooks.onEvent?.('seeked', safeTime());
       });
       on(window.Twitch.Player.ERROR, () => {
@@ -1553,14 +1561,17 @@ function createTwitchPlayer(video, host, hooks) {
         }
       }
     }),
-    seek: (time) => readyPromise.then(() => {
-      if (destroyed || video.kind === 'channel') return;
-      try {
-        player.seek(Math.max(0, time));
-      } catch {
-        /* ignore */
-      }
-    }),
+    seek: (time) => {
+      seekSuppressUntil = performance.now() + 4000;
+      return readyPromise.then(() => {
+        if (destroyed || video.kind === 'channel') return;
+        try {
+          player.seek(Math.max(0, time));
+        } catch {
+          /* ignore */
+        }
+      });
+    },
     getTime: () => (ready ? safeTime() : 0),
     getDuration: () => (ready ? playerDuration() : 0),
     isPlaying: () => ready && !destroyed && localPlaying,
@@ -2056,11 +2067,26 @@ setInterval(() => {
   if (state.playing && ready) {
     const expected = state.anchorPos + (now() - state.anchorAt) / 1000;
     const actual = player.getTime();
-    const tolerance = player.provider === 'rutube' ? 2.5 : player.provider === 'vk' ? 2.2 : 1.6;
+    const tolerance = player.provider === 'twitch'
+      ? 4.5
+      : player.provider === 'rutube'
+        ? 2.5
+        : player.provider === 'vk'
+          ? 2.2
+          : 1.6;
     const inAd = Boolean(player.isAd?.()) || (player.provider === 'youtube' && actual < 45 && expected > actual + 45);
     const beyondEnd = state.duration > 0 && expected > state.duration - 0.4;
+    const seekCooldown = player.provider === 'twitch' ? 6000 : 0;
 
-    if (player.isPlaying() && !inAd && !beyondEnd && !isLiveVideo() && Math.abs(actual - expected) > tolerance) {
+    if (
+      player.isPlaying()
+      && !inAd
+      && !beyondEnd
+      && !isLiveVideo()
+      && Math.abs(actual - expected) > tolerance
+      && now() - lastDriftSeekAt > seekCooldown
+    ) {
+      lastDriftSeekAt = now();
       player.seek(expected);
     }
 
