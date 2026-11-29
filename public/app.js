@@ -130,8 +130,10 @@ function parseVideoUrl(raw) {
     }
 
     const parts = url.pathname.split('/').filter(Boolean);
-    if (parts[0] === 'videos' && parts[1] && /^\d{1,20}$/.test(parts[1])) {
-      return { provider: 'twitch', kind: 'video', id: parts[1] };
+    const videoIndex = parts.findIndex((part) => part === 'videos' || part === 'video');
+    if (videoIndex !== -1) {
+      const videoId = parts.slice(videoIndex + 1).find((part) => /^\d{1,20}$/.test(part));
+      if (videoId) return { provider: 'twitch', kind: 'video', id: videoId };
     }
 
     const reserved = new Set([
