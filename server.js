@@ -46,6 +46,7 @@ function createRoom(id) {
     state: { video: null, playing: false, position: 0, updatedAt: Date.now() },
     clients: new Map(),
     emptySince: null,
+    chat: [],
   };
 }
 
@@ -199,6 +200,7 @@ wss.on('connection', (ws) => {
         room: roomId,
         name: ws.name,
         peers,
+        chat: room.chat.slice(-50),
         ...state,
       });
       broadcast(room, { type: 'peer-joined', peer: publicPeer(ws) }, ws.id);
@@ -259,6 +261,27 @@ wss.on('connection', (ws) => {
       ws.mic = !!msg.mic;
       ws.muted = !!msg.muted;
       broadcast(room, { type: 'peer-state', id: ws.id, mic: ws.mic, muted: ws.muted });
+      return;
+    }
+
+    if (msg.type === 'chat') {
+      const raw = typeof msg.text === 'string' ? msg.text : '';
+      const text = raw.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 500);
+      if (!text) return;
+
+      const now = Date.now();
+      if (ws.lastChatAt && now - ws.lastChatAt < 400) return;
+      ws.lastChatAt = now;
+
+      const entry = {
+        id: crypto.randomBytes(4).toString('hex'),
+        name: ws.name,
+        text,
+        at: now,
+      };
+      room.chat.push(entry);
+      if (room.chat.length > 50) room.chat.splice(0, room.chat.length - 50);
+      broadcast(room, { type: 'chat', message: entry });
       return;
     }
 

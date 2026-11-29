@@ -265,6 +265,11 @@ function handleMessage(message) {
       $('#room-code').textContent = 'общая';
       renderPeers();
 
+      const chatList = $('#chat-messages');
+      chatList.innerHTML = '';
+      for (const entry of message.chat || []) renderChatMessage(entry, false);
+      chatList.scrollTop = chatList.scrollHeight;
+
       if (message.video) {
         applySync({
           type: 'sync',
@@ -318,6 +323,10 @@ function handleMessage(message) {
       }
       break;
     }
+
+    case 'chat':
+      renderChatMessage(message.message, true);
+      break;
 
     case 'voice':
       onVoiceSignal(message.from, message.data);
@@ -440,6 +449,41 @@ function playerEvent(kind, time) {
   } else if (kind === 'seeked') {
     sendControl('seek', position);
   }
+}
+
+function chatNearBottom() {
+  const list = $('#chat-messages');
+  if (!list) return true;
+  return list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+}
+
+function renderChatMessage(message, incoming = false) {
+  const list = $('#chat-messages');
+  if (!list || !message) return;
+
+  const wasNearBottom = chatNearBottom();
+  const item = document.createElement('li');
+  item.className = 'chat-msg';
+
+  const name = document.createElement('span');
+  name.className = 'chat-name';
+  name.textContent = message.name || 'Гость';
+
+  const text = document.createElement('span');
+  text.className = 'chat-text';
+  text.textContent = message.text || '';
+
+  const time = document.createElement('span');
+  time.className = 'chat-time';
+  time.textContent = new Date(message.at || Date.now()).toLocaleTimeString('ru-RU', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  item.append(name, text, time);
+  list.append(item);
+
+  if (incoming || wasNearBottom) list.scrollTop = list.scrollHeight;
 }
 
 function setSyncNote(text) {
@@ -672,6 +716,22 @@ function bindControls() {
     } catch {
       window.prompt('Скопируйте ссылку:', link);
     }
+  });
+
+  $('#chat-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const input = $('#chat-input');
+    const text = input.value.trim();
+    if (!text) return;
+
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      toast('Связь с сервером потеряна, сообщение не ушло.');
+      return;
+    }
+
+    send({ type: 'chat', text });
+    input.value = '';
+    input.focus();
   });
 
   $('#load-form').addEventListener('submit', (event) => {

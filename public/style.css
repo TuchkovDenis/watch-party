@@ -90,7 +90,7 @@ body {
   margin-bottom: 6px;
 }
 
-input[type="text"], input:not([type]), .field input, .load-form input {
+input[type="text"], input:not([type]), .field input, .load-form input, .chat-form input {
   width: 100%;
   background: #0d1019;
   border: 1px solid var(--border);
@@ -487,6 +487,48 @@ a.btn { display: inline-block; text-align: center; text-decoration: none; }
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
+}
+
+.chat-messages {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.chat-msg {
+  font-size: 13px;
+  line-height: 1.4;
+}
+.chat-name {
+  color: var(--accent-2);
+  font-weight: 600;
+  margin-right: 6px;
+}
+.chat-text {
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.chat-time {
+  color: #6c7488;
+  font-size: 10px;
+  margin-left: 6px;
+}
+
+.chat-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin-top: 10px;
+}
+.chat-form .btn {
+  padding: 8px 13px;
 }
 .load-form .btn { padding: 10px 14px; }
 .error {
