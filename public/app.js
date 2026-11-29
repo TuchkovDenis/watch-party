@@ -76,6 +76,7 @@ const state = {
 };
 
 let noteTimer = null;
+let lastProgressSample = null;
 
 /* ------------------------------------------------------------------ */
 /*  Разбор ссылок                                                      */
@@ -528,6 +529,7 @@ function destroyPlayer() {
 
 function mountVideo(video) {
   destroyPlayer();
+  lastProgressSample = null;
 
   state.video = video;
   state.duration = 0;
@@ -826,13 +828,14 @@ function createYouTubePlayer(video, host, hooks) {
       player = new window.YT.Player(mount, {
         videoId: video.id,
         playerVars: {
-          controls: 0,
-          disablekb: 1,
+          // Родная панель YouTube: качество, субтитры, скорость.
+          // Перемотку из неё ловим отдельно и синхронизируем.
+          controls: 1,
+          disablekb: 0,
           modestbranding: 1,
           rel: 0,
           playsinline: 1,
           iv_load_policy: 3,
-          fs: 0,
           origin: location.origin,
         },
         events: {
@@ -1733,6 +1736,30 @@ setInterval(() => {
       state.duration = duration;
       updateDurationUi();
     }
+  }
+
+  if (ready && player.provider === 'youtube') {
+    const actual = player.getTime();
+    const wall = now();
+
+    if (lastProgressSample && wall > state.suppressUntil) {
+      const dt = (wall - lastProgressSample.wall) / 1000;
+      const expectedDelta = player.isPlaying() ? dt : 0;
+      const delta = actual - lastProgressSample.time;
+      const expectedPosition = state.anchorPos + (wall - state.anchorAt) / 1000;
+      const adLike = Boolean(player.isAd?.())
+        || (actual < 45 && state.playing && expectedPosition > actual + 45);
+
+      // Пользователь дёрнул родную таймлинию YouTube — разносим перемотку
+      // по комнате, вместо того чтобы через секунду откатить её дрейфом.
+      if (!adLike && Math.abs(delta - expectedDelta) > 2.5) {
+        lastProgressSample = { time: actual, wall };
+        sendControl('seek', actual);
+        return;
+      }
+    }
+
+    lastProgressSample = { time: actual, wall };
   }
 
   if (state.pendingSync && ready) {
