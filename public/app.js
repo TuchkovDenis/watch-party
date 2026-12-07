@@ -70,6 +70,7 @@ const state = {
   mic: { stream: null, on: false },
   deafened: false,
   audioBlockedNotified: false,
+  voiceVolumes: new Map(),
   pcs: new Map(),
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
   audioUnlocked: false,
@@ -1638,6 +1639,7 @@ function ensurePeer(peerId) {
   audio.autoplay = true;
   audio.playsInline = true;
   audio.muted = state.deafened;
+  audio.volume = getVoiceVolume(state.peers.get(peerId)?.name || '');
   audio.dataset.peer = peerId;
   $('#audios').append(audio);
 
@@ -1974,6 +1976,34 @@ function updateMicUi() {
   deafenButton.classList.toggle('active', state.deafened);
 }
 
+function loadVoiceVolumes() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('synchro-voice-volumes') || '{}');
+    for (const [name, value] of Object.entries(saved)) {
+      const volume = Number(value);
+      if (Number.isFinite(volume)) state.voiceVolumes.set(name, clamp(volume, 0, 1));
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function getVoiceVolume(name) {
+  if (!name) return 1;
+  return state.voiceVolumes.has(name) ? state.voiceVolumes.get(name) : 1;
+}
+
+function setVoiceVolume(name, value) {
+  if (!name) return;
+  const volume = clamp(value, 0, 1);
+  state.voiceVolumes.set(name, volume);
+  try {
+    localStorage.setItem('synchro-voice-volumes', JSON.stringify(Object.fromEntries(state.voiceVolumes)));
+  } catch {
+    /* ignore */
+  }
+}
+
 function renderPeers() {
   const list = $('#peers');
   list.innerHTML = '';
@@ -2007,7 +2037,41 @@ function renderPeers() {
     status.textContent = peer.muted ? '🔇' : peer.mic ? '🎙' : '💤';
     status.title = peer.muted ? 'звук выключен' : peer.mic ? 'в голосе' : 'не в голосе';
 
-    item.append(avatar, name, status);
+    if (!peer.me) {
+      const volume = getVoiceVolume(peer.name);
+      const volumeWrap = document.createElement('div');
+      volumeWrap.className = 'peer-volume';
+
+      const volumeIcon = document.createElement('span');
+      volumeIcon.className = 'peer-vol-icon';
+      volumeIcon.textContent = volume === 0 ? '🔇' : '🔊';
+
+      const volumeRange = document.createElement('input');
+      volumeRange.type = 'range';
+      volumeRange.className = 'range peer-vol';
+      volumeRange.min = '0';
+      volumeRange.max = '1';
+      volumeRange.step = '0.01';
+      volumeRange.value = String(volume);
+      volumeRange.setAttribute('aria-label', `Громкость ${peer.name}`);
+
+      const existing = state.pcs.get(peer.id);
+      if (existing) existing.audio.volume = volume;
+
+      volumeRange.addEventListener('input', () => {
+        const value = Number(volumeRange.value);
+        setVoiceVolume(peer.name, value);
+        const entry = state.pcs.get(peer.id);
+        if (entry) entry.audio.volume = value;
+        volumeIcon.textContent = value === 0 ? '🔇' : '🔊';
+      });
+
+      volumeWrap.append(volumeIcon, volumeRange);
+      item.append(avatar, name, status, volumeWrap);
+    } else {
+      item.append(avatar, name, status);
+    }
+
     list.append(item);
   }
 
@@ -2130,6 +2194,7 @@ setInterval(() => {
   state.name = `Гость-${Math.random().toString(36).slice(2, 6)}`;
   state.room = 'main';
 
+  loadVoiceVolumes();
   updateVolUi();
   updateMicUi();
   bindControls();
