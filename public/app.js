@@ -2359,7 +2359,8 @@ setInterval(() => {
 
 (function init() {
   const input = $('#login-name');
-  input.value = localStorage.getItem('synchro-name') || '';
+  const savedName = (localStorage.getItem('synchro-name') || '').trim();
+  input.value = savedName;
 
   loadVoiceVolumes();
   loadHistory();
@@ -2402,7 +2403,11 @@ setInterval(() => {
     if (event.key === 'Enter') startSession();
   });
 
-  if (!input.value) {
+  if (savedName) {
+    // Уже заходили — возвращаемся в комнату без повторного ввода имени.
+    startSession();
+  } else {
+    $('#login-screen').classList.remove('hidden');
     setTimeout(() => input.focus(), 100);
   }
 })();
