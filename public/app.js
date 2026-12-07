@@ -258,6 +258,7 @@ function historyMetaUrl(video) {
   });
   if (video.oid) params.set('oid', String(video.oid));
   if (video.kind) params.set('kind', video.kind);
+  if (video.hash) params.set('hash', video.hash);
   return `/api/meta?${params.toString()}`;
 }
 

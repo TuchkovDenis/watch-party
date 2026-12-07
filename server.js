@@ -97,13 +97,15 @@ app.get('/api/status', (req, res) => {
 });
 
 const metaCache = new Map();
+let vkTokenCache = { token: null, expiresAt: 0 };
 
 app.get('/api/meta', async (req, res) => {
   const provider = String(req.query.provider || '');
   const id = String(req.query.id || '');
   const oid = String(req.query.oid || '');
   const kind = String(req.query.kind || '');
-  const key = `${provider}:${kind}:${oid}:${id}`;
+  const videoHash = String(req.query.hash || '');
+  const key = `${provider}:${kind}:${oid}:${id}:${videoHash}`;
 
   const cached = metaCache.get(key);
   if (cached && Date.now() - cached.at < 60 * 60 * 1000) {
@@ -142,6 +144,51 @@ app.get('/api/meta', async (req, res) => {
         title = kind === 'channel'
           ? data.data?.user?.stream?.title || data.data?.user?.displayName || null
           : data.data?.video?.title || null;
+      }
+    } else if (provider === 'vk' && oid && id) {
+      if (!vkTokenCache.token || Date.now() > vkTokenCache.expiresAt - 60000) {
+        const tokenResponse = await fetch(
+          'https://api.vk.com/method/auth.getAnonymToken?v=5.291&client_id=6287487&client_secret=QbYic1K3lEV5kTGiqlq2',
+          { signal, headers: { 'User-Agent': 'Mozilla/5.0' } },
+        );
+        if (tokenResponse.ok) {
+          const tokenData = await tokenResponse.json();
+          const token = tokenData?.response?.token;
+          const expiresAt = Number(tokenData?.response?.expired_at) * 1000;
+          if (token) {
+            vkTokenCache = { token, expiresAt: expiresAt || Date.now() + 60 * 60 * 1000 };
+          }
+        }
+      }
+
+      if (vkTokenCache.token) {
+        const body = new URLSearchParams({
+          owner_id: oid,
+          video_id: id,
+          hash: videoHash,
+          partner_name: '',
+          ref_url: '',
+          track_code: '',
+          access_token: vkTokenCache.token,
+        });
+        const response = await fetch(
+          'https://api.vk.ru/method/video.getEmbed?v=5.291&client_id=6287487&vk_platform=vkvideo',
+          {
+            method: 'POST',
+            signal,
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              Origin: 'https://vk.com',
+              Referer: 'https://vk.com/',
+              'User-Agent': 'Mozilla/5.0',
+            },
+            body,
+          },
+        );
+        if (response.ok) {
+          const data = await response.json();
+          title = data?.response?.video?.title || null;
+        }
       }
     } else if (provider === 'youtube' && /^[\w-]{11}$/.test(id)) {
       const videoUrl = `https://www.youtube.com/watch?v=${id}`;
