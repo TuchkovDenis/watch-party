@@ -71,6 +71,7 @@ const state = {
   deafened: false,
   audioBlockedNotified: false,
   voiceVolumes: new Map(),
+  history: [],
   pcs: new Map(),
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
   audioUnlocked: false,
@@ -180,6 +181,93 @@ function parseVideoUrl(raw) {
 function videoKey(video) {
   if (!video) return '';
   return `${video.provider}:${video.kind ?? ''}:${video.oid ?? ''}:${video.id ?? ''}`;
+}
+
+const PROVIDER_LABELS = {
+  youtube: 'YouTube',
+  vk: 'VK',
+  rutube: 'Rutube',
+  twitch: 'Twitch',
+};
+
+function historyLabel(video) {
+  if (!video) return '';
+  if (video.provider === 'youtube') return video.id;
+  if (video.provider === 'vk') return `${video.oid}_${video.id}`;
+  if (video.provider === 'rutube') return `${String(video.id).slice(0, 10)}…`;
+  if (video.provider === 'twitch') return video.kind === 'channel' ? video.id : `VOD ${video.id}`;
+  return String(video.id || '');
+}
+
+function loadHistory() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('synchro-history') || '[]');
+    if (Array.isArray(saved)) {
+      state.history = saved
+        .filter((item) => item && item.video && item.video.provider && item.video.id)
+        .slice(0, 20);
+    }
+  } catch {
+    state.history = [];
+  }
+}
+
+function saveHistory() {
+  try {
+    localStorage.setItem('synchro-history', JSON.stringify(state.history.slice(0, 20)));
+  } catch {
+    /* ignore */
+  }
+}
+
+function recordHistory(video, by) {
+  if (!video) return;
+  const key = videoKey(video);
+  state.history = state.history.filter((item) => videoKey(item.video) !== key);
+  state.history.unshift({ video, by: by || '', at: Date.now() });
+  state.history = state.history.slice(0, 20);
+  saveHistory();
+  renderHistory();
+}
+
+function renderHistory() {
+  const box = $('#video-history');
+  const list = $('#history-list');
+  if (!box || !list) return;
+
+  list.innerHTML = '';
+  if (!state.history.length) {
+    box.classList.add('hidden');
+    return;
+  }
+
+  box.classList.remove('hidden');
+  for (const item of state.history) {
+    const li = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'history-item';
+    button.dataset.key = videoKey(item.video);
+
+    const provider = document.createElement('span');
+    provider.className = 'history-provider';
+    provider.textContent = PROVIDER_LABELS[item.video.provider] || 'Видео';
+
+    const label = document.createElement('span');
+    label.className = 'history-label';
+    label.textContent = historyLabel(item.video);
+
+    const time = document.createElement('span');
+    time.className = 'history-time';
+    time.textContent = new Date(item.at || Date.now()).toLocaleTimeString('ru-RU', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    button.append(provider, label, time);
+    li.append(button);
+    list.append(li);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -382,6 +470,7 @@ function applySync(message) {
   const changed = videoKey(incoming) !== videoKey(state.video);
 
   state.video = incoming;
+  if (changed && incoming) recordHistory(incoming, message.by);
   state.playing = Boolean(message.playing);
   state.anchorPos = Number(message.position) || 0;
   state.anchorAt = now();
@@ -779,6 +868,25 @@ function bindControls() {
     } catch {
       window.prompt('Скопируйте ссылку:', link);
     }
+  });
+
+  $('#history-clear').addEventListener('click', () => {
+    state.history = [];
+    saveHistory();
+    renderHistory();
+  });
+
+  $('#history-list').addEventListener('click', (event) => {
+    const button = event.target.closest('.history-item');
+    if (!button) return;
+
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      toast('Связь с сервером потеряна, попробуйте ещё раз.');
+      return;
+    }
+
+    const item = state.history.find((entry) => videoKey(entry.video) === button.dataset.key);
+    if (item) send({ type: 'load', video: item.video });
   });
 
   $('#chat-form').addEventListener('submit', (event) => {
@@ -2195,6 +2303,8 @@ setInterval(() => {
   state.room = 'main';
 
   loadVoiceVolumes();
+  loadHistory();
+  renderHistory();
   updateVolUi();
   updateMicUi();
   bindControls();
