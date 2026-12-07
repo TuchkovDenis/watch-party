@@ -96,6 +96,76 @@ app.get('/api/status', (req, res) => {
   });
 });
 
+const metaCache = new Map();
+
+app.get('/api/meta', async (req, res) => {
+  const provider = String(req.query.provider || '');
+  const id = String(req.query.id || '');
+  const oid = String(req.query.oid || '');
+  const kind = String(req.query.kind || '');
+  const key = `${provider}:${kind}:${oid}:${id}`;
+
+  const cached = metaCache.get(key);
+  if (cached && Date.now() - cached.at < 60 * 60 * 1000) {
+    res.json({ title: cached.title });
+    return;
+  }
+
+  let title = null;
+  const signal = AbortSignal.timeout(6000);
+
+  try {
+    if (provider === 'rutube' && /^[0-9a-f]{32}$/i.test(id)) {
+      const response = await fetch(`https://rutube.ru/api/video/${id}/`, {
+        signal,
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+      });
+      if (response.ok) {
+        const data = await response.json();
+        title = data.title || null;
+      }
+    } else if (provider === 'twitch') {
+      const query = kind === 'channel'
+        ? `{ user(login:${JSON.stringify(id)}){ displayName stream { title } } }`
+        : `{ video(id:${JSON.stringify(id)}){ title } }`;
+      const response = await fetch('https://gql.twitch.tv/gql', {
+        method: 'POST',
+        signal,
+        headers: {
+          'Client-ID': 'kimne78kx3ncx6brgo4mv6wki5h1ko',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ query }),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        title = kind === 'channel'
+          ? data.data?.user?.stream?.title || data.data?.user?.displayName || null
+          : data.data?.video?.title || null;
+      }
+    } else if (provider === 'youtube' && /^[\w-]{11}$/.test(id)) {
+      const videoUrl = `https://www.youtube.com/watch?v=${id}`;
+      const response = await fetch(
+        `https://www.youtube.com/oembed?url=${encodeURIComponent(videoUrl)}&format=json`,
+        { signal, headers: { 'User-Agent': 'Mozilla/5.0' } },
+      );
+      if (response.ok) {
+        const data = await response.json();
+        title = data.title || null;
+      }
+    }
+  } catch {
+    /* провайдер недоступен — вернём null */
+  }
+
+  title = title ? String(title).trim().slice(0, 200) : null;
+  metaCache.set(key, { title, at: Date.now() });
+  if (metaCache.size > 500) {
+    metaCache.delete(metaCache.keys().next().value);
+  }
+  res.json({ title });
+});
+
 function snapshot(state) {
   const position = state.playing
     ? state.position + (Date.now() - state.updatedAt) / 1000

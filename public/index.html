@@ -9,12 +9,16 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <div id="left-screen" class="lobby hidden">
+  <div id="login-screen" class="lobby">
     <div class="lobby-card">
       <div class="brand big">▶ СИНХРОН</div>
-      <h1>Вы вышли</h1>
-      <p class="lead">Вкладку можно закрыть. Или вернуться в общую комнату — она одна, по этой же ссылке.</p>
-      <a class="btn primary big-btn" href="/">Вернуться</a>
+      <h1>Как вас зовут?</h1>
+      <p class="lead">Комната одна. Введите имя — и вы в ней. Ссылка на комнату — просто адрес этого сайта.</p>
+      <label class="field">
+        <span>Ваше имя</span>
+        <input id="login-name" maxlength="24" placeholder="Денис" autocomplete="nickname">
+      </label>
+      <button id="login-btn" class="btn primary big-btn" type="button">Войти</button>
     </div>
   </div>
 
@@ -22,17 +26,8 @@
     <header class="topbar">
       <div class="brand small">▶ СИНХРОН</div>
 
-      <div class="room-chip">
-        <span class="room-label">комната</span>
-        <span id="room-code" class="room-code">—</span>
-        <button id="copy-link" class="btn ghost tiny" type="button">Пригласить</button>
-        <button id="leave-btn" class="btn ghost tiny" type="button" title="Выйти из комнаты и выключить микрофон">Выйти</button>
-      </div>
-
       <div class="topbar-actions">
         <span id="conn-status" class="conn online" title="Связь с сервером"></span>
-        <button id="mic-btn" class="btn ghost" type="button">🎙 Включить микрофон</button>
-        <button id="deafen-btn" class="btn ghost icon" type="button" title="Заглушить голосовой чат">🔊</button>
       </div>
     </header>
 
@@ -72,15 +67,15 @@
 
       <aside class="sidebar">
         <section class="panel">
-          <h2>В комнате <span id="peer-count" class="count">1</span></h2>
+          <div class="panel-head">
+            <h2>В комнате <span id="peer-count" class="count">1</span></h2>
+            <div class="voice-actions">
+              <button id="mic-btn" class="btn ghost icon" type="button" title="Включить микрофон">🎙</button>
+              <button id="deafen-btn" class="btn ghost icon" type="button" title="Заглушить голосовой чат">🔊</button>
+            </div>
+          </div>
           <ul id="peers" class="peers"></ul>
           <p id="voice-status" class="voice-status"></p>
-          <button id="listen-btn" class="btn ghost wide" type="button">🔈 Включить звук голосового чата</button>
-          <button id="voice-reconnect" class="btn ghost wide" type="button">🔄 Переподключить голос</button>
-          <p class="hint">
-            Голос идёт напрямую между браузерами. Лучше в наушниках, иначе будет эхо.
-            Если кого-то не слышно — пусть проверит, что зашёл по той же https-ссылке.
-          </p>
         </section>
 
         <section class="panel">

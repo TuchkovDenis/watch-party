@@ -413,6 +413,17 @@ a.btn { display: inline-block; text-align: center; text-decoration: none; }
   text-transform: uppercase;
   color: var(--muted);
 }
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.panel-head h2 { margin: 0; }
+.voice-actions { display: flex; gap: 6px; flex: none; }
+.voice-actions .btn.icon { width: 34px; height: 34px; font-size: 15px; border-radius: 10px; }
 .count {
   background: var(--card-2);
   border: 1px solid var(--border);
@@ -555,7 +566,7 @@ a.btn { display: inline-block; text-align: center; text-decoration: none; }
 .history-item {
   width: 100%;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   background: transparent;
   border: 1px solid transparent;
@@ -575,6 +586,18 @@ a.btn { display: inline-block; text-align: center; text-decoration: none; }
   color: var(--accent-2);
   font-weight: 600;
   flex: none;
+}
+.history-icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  display: inline-flex;
+}
+.history-icon svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+  border-radius: 4px;
 }
 .history-label {
   min-width: 0;

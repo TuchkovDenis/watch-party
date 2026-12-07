@@ -72,6 +72,7 @@ const state = {
   audioBlockedNotified: false,
   voiceVolumes: new Map(),
   history: [],
+  titleRequests: new Set(),
   pcs: new Map(),
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
   audioUnlocked: false,
@@ -206,6 +207,9 @@ function loadHistory() {
       state.history = saved
         .filter((item) => item && item.video && item.video.provider && item.video.id)
         .slice(0, 20);
+      for (const item of state.history) {
+        if (!item.title) resolveHistoryTitle(item.video);
+      }
     }
   } catch {
     state.history = [];
@@ -228,6 +232,66 @@ function recordHistory(video, by) {
   state.history = state.history.slice(0, 20);
   saveHistory();
   renderHistory();
+  resolveHistoryTitle(video);
+}
+
+const PROVIDER_ICONS = {
+  youtube: '<svg viewBox="0 0 24 24"><rect x="1.5" y="4.5" width="21" height="15" rx="4" fill="#FF0000"/><path d="M10 8.7v6.6l5.8-3.3z" fill="#fff"/></svg>',
+  twitch: '<svg viewBox="0 0 24 24"><path fill="#9146FF" d="M4 0 1 3v18h6v3h3l3-3h5l5-5V0H4zm17 15-3 3h-6l-3 3v-3H4V2h17v13z"/><path fill="#9146FF" d="M11 6h2v6h-2zm5 0h2v6h-2z"/></svg>',
+  vk: '<svg viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#0077FF"/><text x="12" y="15.5" text-anchor="middle" font-family="Arial, sans-serif" font-size="8" font-weight="700" fill="#fff">VK</text></svg>',
+  rutube: '<svg viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#0B0B0B"/><circle cx="12" cy="12" r="8" fill="#3DDC97"/><path d="M10 8.6v6.8l5.8-3.4z" fill="#0B0B0B"/></svg>',
+  default: '<svg viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#2a3147"/><path d="M10 8.5v7l6-3.5z" fill="#cfd6e6"/></svg>',
+};
+
+function providerIcon(provider) {
+  const span = document.createElement('span');
+  span.className = 'history-icon';
+  span.setAttribute('aria-hidden', 'true');
+  span.innerHTML = PROVIDER_ICONS[provider] || PROVIDER_ICONS.default;
+  return span;
+}
+
+function historyMetaUrl(video) {
+  const params = new URLSearchParams({
+    provider: video.provider,
+    id: String(video.id || ''),
+  });
+  if (video.oid) params.set('oid', String(video.oid));
+  if (video.kind) params.set('kind', video.kind);
+  return `/api/meta?${params.toString()}`;
+}
+
+function setHistoryTitle(video, title) {
+  if (!video || !title) return;
+  const key = videoKey(video);
+  const item = state.history.find((entry) => videoKey(entry.video) === key);
+  if (!item) return;
+
+  const clean = String(title).trim().slice(0, 200);
+  if (!clean || item.title === clean) return;
+  item.title = clean;
+  saveHistory();
+  renderHistory();
+}
+
+function resolveHistoryTitle(video) {
+  if (!video) return;
+  const key = videoKey(video);
+  if (state.titleRequests.has(key)) return;
+
+  const item = state.history.find((entry) => videoKey(entry.video) === key);
+  if (item?.title) return;
+
+  state.titleRequests.add(key);
+  fetch(historyMetaUrl(video), { signal: AbortSignal.timeout(8000) })
+    .then((response) => response.json())
+    .then((data) => {
+      if (data.title) setHistoryTitle(video, data.title);
+    })
+    .catch(() => {
+      /* без названия */
+    })
+    .finally(() => state.titleRequests.delete(key));
 }
 
 function renderHistory() {
@@ -248,14 +312,13 @@ function renderHistory() {
     button.type = 'button';
     button.className = 'history-item';
     button.dataset.key = videoKey(item.video);
+    button.title = item.title || PROVIDER_LABELS[item.video.provider] || 'Видео';
 
-    const provider = document.createElement('span');
-    provider.className = 'history-provider';
-    provider.textContent = PROVIDER_LABELS[item.video.provider] || 'Видео';
+    const icon = providerIcon(item.video.provider);
 
     const label = document.createElement('span');
     label.className = 'history-label';
-    label.textContent = historyLabel(item.video);
+    label.textContent = item.title || historyLabel(item.video);
 
     const time = document.createElement('span');
     time.className = 'history-time';
@@ -264,7 +327,7 @@ function renderHistory() {
       minute: '2-digit',
     });
 
-    button.append(provider, label, time);
+    button.append(icon, label, time);
     li.append(button);
     list.append(li);
   }
@@ -385,7 +448,6 @@ function handleMessage(message) {
       if (isNewSession) resetVoice();
 
       showApp();
-      $('#room-code').textContent = 'общая';
       renderPeers();
 
       const chatList = $('#chat-messages');
@@ -632,7 +694,7 @@ function setSyncNote(text) {
 /* ------------------------------------------------------------------ */
 
 function showApp() {
-  $('#left-screen')?.classList.add('hidden');
+  $('#login-screen')?.classList.add('hidden');
   $('#app').classList.remove('hidden');
 }
 
@@ -686,6 +748,7 @@ function mountVideo(video) {
     },
     onEvent: (kind, time) => playerEvent(kind, time),
     onError: (text) => toast(text, 5000),
+    onTitle: (title) => setHistoryTitle(video, title),
   };
 
   try {
@@ -830,16 +893,6 @@ function bindControls() {
 
   $('#resume-hint').querySelector('button').addEventListener('click', resumeLocalPlayback);
 
-  $('#leave-btn').addEventListener('click', () => {
-    state.manualClose = true;
-    try {
-      state.ws?.close();
-    } catch {
-      /* ignore */
-    }
-    location.href = `${location.pathname}?left=1`;
-  });
-
   document.addEventListener('visibilitychange', () => {
     if (document.hidden || !state.room) return;
     unlockAudio();
@@ -859,16 +912,6 @@ function bindControls() {
     }
     updateVoiceStatus();
   }, 2500);
-
-  $('#copy-link').addEventListener('click', async () => {
-    const link = `${location.origin}${location.pathname}`;
-    try {
-      await navigator.clipboard.writeText(link);
-      toast('Ссылка-приглашение скопирована');
-    } catch {
-      window.prompt('Скопируйте ссылку:', link);
-    }
-  });
 
   $('#history-clear').addEventListener('click', () => {
     state.history = [];
@@ -920,12 +963,6 @@ function bindControls() {
 
   $('#mic-btn').addEventListener('click', toggleMic);
   $('#deafen-btn').addEventListener('click', toggleDeafen);
-  $('#listen-btn').addEventListener('click', () => {
-    unlockAudio();
-    toast('Звук голосового чата включён');
-  });
-
-  $('#voice-reconnect').addEventListener('click', reconnectVoice);
 
   // Не once: если звук заблокировали, следующий же клик его разблокирует.
   document.addEventListener('pointerdown', unlockAudio, { capture: true });
@@ -1020,10 +1057,22 @@ function createYouTubePlayer(video, host, hooks) {
             applyMute();
             resolveReady();
             hooks.onReady?.();
+            try {
+              const data = player.getVideoData?.();
+              if (data?.title) hooks.onTitle?.(data.title);
+            } catch {
+              /* ignore */
+            }
           },
           onStateChange: (event) => {
             if (!ready || destroyed) return;
             if (event.data === window.YT.PlayerState.PLAYING) {
+              try {
+                const data = player.getVideoData?.();
+                if (data?.title) hooks.onTitle?.(data.title);
+              } catch {
+                /* ignore */
+              }
               hooks.onEvent?.('playing', player.getCurrentTime());
             } else if (event.data === window.YT.PlayerState.PAUSED) {
               hooks.onEvent?.('paused', player.getCurrentTime());
@@ -1185,6 +1234,11 @@ function createVkPlayer(video, host, hooks) {
         applyMute();
         resolveReady();
         hooks.onReady?.();
+        try {
+          command('frame:checkOptions');
+        } catch {
+          /* ignore */
+        }
       };
 
       player.on('inited', markReady);
@@ -1434,6 +1488,15 @@ function createRutubePlayer(video, host, hooks) {
           duration = value;
           hooks.onTime?.(current, duration);
         }
+        break;
+      }
+
+      case 'player:playOptionsLoaded': {
+        const playOptions = data.playOptions && typeof data.playOptions === 'object'
+          ? data.playOptions
+          : data;
+        const title = playOptions.title || data.title;
+        if (title) hooks.onTitle?.(title);
         break;
       }
 
@@ -1791,7 +1854,7 @@ function ensurePeer(peerId) {
       .catch(() => {
         if (!state.audioBlockedNotified) {
           state.audioBlockedNotified = true;
-          toast('Браузер заблокировал звук. Нажмите «Включить звук голосового чата».', 5000);
+          toast('Браузер заблокировал звук. Кликните по странице, чтобы включить.', 5000);
         }
       });
     updateVoiceStatus();
@@ -1919,10 +1982,10 @@ function updateVoiceStatus() {
   const audioBlocked = entries.some((entry) => entry.audio.srcObject && entry.audio.paused && !state.deafened);
 
   if (states.includes('failed')) {
-    el.textContent = 'Голос: не пробилось. Нажмите «Переподключить голос».';
+    el.textContent = 'Голос: связь не пробилась, переподключаю…';
   } else if (states.every((value) => value === 'connected')) {
     el.textContent = audioBlocked
-      ? 'Голос: связь есть, но звук заблокирован — нажмите «Включить звук голосового чата».'
+      ? 'Голос: связь есть, но звук заблокирован — кликните по странице.'
       : 'Голос: соединение установлено.';
   } else {
     el.textContent = 'Голос: подключаюсь…';
@@ -2076,12 +2139,16 @@ function unlockAudio() {
 
 function updateMicUi() {
   const micButton = $('#mic-btn');
-  micButton.textContent = state.mic.on ? '🎙 Микрофон вкл' : '🎙 Включить микрофон';
+  micButton.textContent = '🎙';
   micButton.classList.toggle('live', state.mic.on);
+  micButton.title = state.mic.on ? 'Микрофон включён' : 'Включить микрофон';
+  micButton.setAttribute('aria-label', micButton.title);
 
   const deafenButton = $('#deafen-btn');
   deafenButton.textContent = state.deafened ? '🔇' : '🔊';
   deafenButton.classList.toggle('active', state.deafened);
+  deafenButton.title = state.deafened ? 'Включить звук голосового чата' : 'Заглушить голосовой чат';
+  deafenButton.setAttribute('aria-label', deafenButton.title);
 }
 
 function loadVoiceVolumes() {
@@ -2289,18 +2356,9 @@ setInterval(() => {
 /*  Лобби и запуск                                                     */
 /* ------------------------------------------------------------------ */
 
-(async function init() {
-  const params = new URLSearchParams(location.search);
-
-  if (params.has('left')) {
-    $('#left-screen').classList.remove('hidden');
-    return;
-  }
-
-  // Имя не спрашиваем: у каждого свой случайный «Гость-xxxx»,
-  // чтобы два человека не сливались в одинаковые подписи.
-  state.name = `Гость-${Math.random().toString(36).slice(2, 6)}`;
-  state.room = 'main';
+(function init() {
+  const input = $('#login-name');
+  input.value = localStorage.getItem('synchro-name') || '';
 
   loadVoiceVolumes();
   loadHistory();
@@ -2308,23 +2366,42 @@ setInterval(() => {
   updateVolUi();
   updateMicUi();
   bindControls();
-  showApp();
-  $('#room-code').textContent = 'общая';
 
-  // Важно: TURN-конфиг должен быть получен до подключения к комнате,
-  // иначе прогретый PeerConnection соберётся только со STUN.
-  try {
-    const response = await fetch('/api/config', {
-      cache: 'no-store',
-      signal: AbortSignal.timeout(8000),
-    });
-    const config = await response.json();
-    if (Array.isArray(config.iceServers) && config.iceServers.length) {
-      state.iceServers = config.iceServers;
+  async function startSession() {
+    if (state.room) return;
+
+    const name = input.value.trim().slice(0, 24) || `Гость-${Math.random().toString(36).slice(2, 6)}`;
+    state.name = name;
+    state.room = 'main';
+    localStorage.setItem('synchro-name', name);
+
+    $('#login-screen').classList.add('hidden');
+    showApp();
+
+    // Важно: TURN-конфиг должен быть получен до подключения к комнате,
+    // иначе прогретый PeerConnection соберётся только со STUN.
+    try {
+      const response = await fetch('/api/config', {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(8000),
+      });
+      const config = await response.json();
+      if (Array.isArray(config.iceServers) && config.iceServers.length) {
+        state.iceServers = config.iceServers;
+      }
+    } catch {
+      /* остаёмся на STUN по умолчанию */
     }
-  } catch {
-    /* остаёмся на STUN по умолчанию */
+
+    connect();
   }
 
-  connect();
+  $('#login-btn').addEventListener('click', startSession);
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') startSession();
+  });
+
+  if (!input.value) {
+    setTimeout(() => input.focus(), 100);
+  }
 })();
