@@ -213,6 +213,84 @@ app.get('/api/meta', async (req, res) => {
   res.json({ title });
 });
 
+app.get('/api/roulette', async (req, res) => {
+  const token = process.env.POISKKINO_TOKEN;
+  if (!token) {
+    res.status(500).json({ error: 'Токен Kinopoisk не настроен на сервере.' });
+    return;
+  }
+
+  const typeMap = {
+    movie: 'movie',
+    series: 'tv-series',
+    anime: 'anime',
+    cartoon: 'cartoon',
+  };
+  const type = typeMap[String(req.query.type || 'movie')] || 'movie';
+  const genre = String(req.query.genre || '').trim().slice(0, 50);
+  const yearFrom = Number(req.query.yearFrom);
+  const yearTo = Number(req.query.yearTo);
+  const rating = Number(req.query.rating);
+
+  const params = new URLSearchParams();
+  params.set('type', type);
+  params.set('notNullFields', 'poster.url');
+
+  if (genre) params.set('genres.name', genre);
+
+  if (Number.isFinite(yearFrom) || Number.isFinite(yearTo)) {
+    const from = Number.isFinite(yearFrom) ? Math.max(1900, Math.min(2030, yearFrom)) : 1900;
+    const to = Number.isFinite(yearTo) ? Math.max(1900, Math.min(2030, yearTo)) : 2030;
+    params.set('year', `${Math.min(from, to)}-${Math.max(from, to)}`);
+  }
+
+  if (Number.isFinite(rating) && rating > 0) {
+    params.set('rating.kp', `${Math.min(10, rating)}-10`);
+  }
+
+  try {
+    const response = await fetch(`https://api.poiskkino.dev/v1.4/movie/random?${params.toString()}`, {
+      headers: { 'X-API-KEY': token },
+      signal: AbortSignal.timeout(12000),
+    });
+
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        res.status(502).json({ error: 'Kinopoisk не принял токен.' });
+      } else if (response.status === 404) {
+        res.status(404).json({ error: 'По этим фильтрам ничего не нашлось. Ослабьте условия.' });
+      } else {
+        res.status(502).json({ error: 'Kinopoisk API ответил ошибкой.' });
+      }
+      return;
+    }
+
+    const movie = await response.json();
+    const poster = movie.poster?.url || movie.poster?.previewUrl || '';
+    const description = String(movie.shortDescription || movie.description || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 600);
+
+    res.json({
+      id: movie.id || null,
+      title: movie.name || movie.alternativeName || 'Без названия',
+      original: movie.alternativeName || movie.enName || '',
+      year: movie.year || null,
+      rating: Number.isFinite(Number(movie.rating?.kp)) ? Number(movie.rating.kp) : null,
+      genres: Array.isArray(movie.genres)
+        ? movie.genres.map((genreItem) => genreItem.name).filter(Boolean).slice(0, 5)
+        : [],
+      description,
+      poster,
+      isSeries: Boolean(movie.isSeries),
+      ageRating: movie.ageRating || null,
+    });
+  } catch {
+    res.status(502).json({ error: 'Kinopoisk API не отвечает.' });
+  }
+});
+
 function snapshot(state) {
   const position = state.playing
     ? state.position + (Date.now() - state.updatedAt) / 1000

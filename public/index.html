@@ -95,6 +95,65 @@
           </div>
         </section>
 
+        <section class="panel roulette-panel">
+          <h2>🎲 Рулетка</h2>
+          <div class="roulette-filters">
+            <select id="roulette-type" aria-label="Тип">
+              <option value="movie">Фильм</option>
+              <option value="series">Сериал</option>
+              <option value="anime">Аниме</option>
+              <option value="cartoon">Мультфильм</option>
+            </select>
+            <select id="roulette-genre" aria-label="Жанр">
+              <option value="">Любой жанр</option>
+              <option value="драма">Драма</option>
+              <option value="комедия">Комедия</option>
+              <option value="фантастика">Фантастика</option>
+              <option value="фэнтези">Фэнтези</option>
+              <option value="боевик">Боевик</option>
+              <option value="триллер">Триллер</option>
+              <option value="ужасы">Ужасы</option>
+              <option value="детектив">Детектив</option>
+              <option value="приключения">Приключения</option>
+              <option value="мелодрама">Мелодрама</option>
+              <option value="анимация">Анимация</option>
+              <option value="семейный">Семейный</option>
+              <option value="криминал">Криминал</option>
+              <option value="военный">Военный</option>
+              <option value="история">История</option>
+              <option value="биография">Биография</option>
+              <option value="музыка">Музыка</option>
+              <option value="спорт">Спорт</option>
+              <option value="вестерн">Вестерн</option>
+              <option value="документальный">Документальный</option>
+            </select>
+            <div class="roulette-years">
+              <input id="roulette-year-from" type="number" min="1900" max="2030" placeholder="Год от" aria-label="Год от">
+              <input id="roulette-year-to" type="number" min="1900" max="2030" placeholder="Год до" aria-label="Год до">
+            </div>
+            <select id="roulette-rating" aria-label="Рейтинг">
+              <option value="0">Любой рейтинг</option>
+              <option value="6">КП 6+</option>
+              <option value="7">КП 7+</option>
+              <option value="8">КП 8+</option>
+            </select>
+            <button id="roulette-spin" class="btn primary" type="button">🎲 Крутить</button>
+          </div>
+          <p id="roulette-error" class="error" role="alert"></p>
+          <div id="roulette-result" class="roulette-result hidden">
+            <img id="roulette-poster" alt="" loading="lazy" referrerpolicy="no-referrer">
+            <div class="roulette-info">
+              <h3 id="roulette-title"></h3>
+              <p id="roulette-meta" class="roulette-meta"></p>
+              <p id="roulette-desc" class="roulette-desc"></p>
+              <div class="roulette-actions">
+                <button id="roulette-again" class="btn ghost tiny" type="button">🎲 Ещё</button>
+                <a id="roulette-trailer" class="btn ghost tiny" href="#" target="_blank" rel="noopener">Трейлер</a>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <section class="panel chat-panel">
           <h2>Чат</h2>
           <ul id="chat-messages" class="chat-messages"></ul>

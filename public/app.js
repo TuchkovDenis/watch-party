@@ -647,6 +647,87 @@ function playerEvent(kind, time) {
   }
 }
 
+async function spinRoulette() {
+  const button = document.querySelector('#roulette-spin');
+  const again = document.querySelector('#roulette-again');
+  const error = document.querySelector('#roulette-error');
+  if (!button) return;
+
+  error.textContent = '';
+  button.disabled = true;
+  again.disabled = true;
+  const originalLabel = button.textContent;
+  button.textContent = 'Кручу…';
+
+  const params = new URLSearchParams();
+  params.set('type', document.querySelector('#roulette-type').value);
+
+  const genre = document.querySelector('#roulette-genre').value;
+  if (genre) params.set('genre', genre);
+
+  const yearFrom = Number(document.querySelector('#roulette-year-from').value);
+  const yearTo = Number(document.querySelector('#roulette-year-to').value);
+  if (yearFrom) params.set('yearFrom', String(yearFrom));
+  if (yearTo) params.set('yearTo', String(yearTo));
+
+  const rating = Number(document.querySelector('#roulette-rating').value);
+  if (rating) params.set('rating', String(rating));
+
+  try {
+    const response = await fetch(`/api/roulette?${params.toString()}`, {
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await response.json();
+
+    if (!response.ok) {
+      error.textContent = data.error || 'Ничего не нашлось.';
+      document.querySelector('#roulette-result').classList.add('hidden');
+      return;
+    }
+
+    renderRoulette(data);
+  } catch {
+    error.textContent = 'Сервер не ответил, попробуйте ещё раз.';
+  } finally {
+    button.disabled = false;
+    again.disabled = false;
+    button.textContent = originalLabel;
+  }
+}
+
+function renderRoulette(data) {
+  const result = document.querySelector('#roulette-result');
+  if (!result) return;
+  result.classList.remove('hidden');
+
+  const poster = document.querySelector('#roulette-poster');
+  if (data.poster) {
+    poster.src = data.poster;
+    poster.classList.remove('hidden');
+  } else {
+    poster.removeAttribute('src');
+    poster.classList.add('hidden');
+  }
+
+  document.querySelector('#roulette-title').textContent = data.title || 'Без названия';
+
+  const meta = [];
+  if (data.year) meta.push(String(data.year));
+  if (Number(data.rating) > 0) meta.push(`КП ${Number(data.rating).toFixed(1)}`);
+  if (Array.isArray(data.genres) && data.genres.length) meta.push(data.genres.join(', '));
+  if (data.ageRating) meta.push(`${data.ageRating}+`);
+  document.querySelector('#roulette-meta').textContent = meta.join(' · ');
+
+  const description = data.description || '';
+  const desc = document.querySelector('#roulette-desc');
+  desc.textContent = description;
+  desc.classList.toggle('hidden', !description);
+
+  const trailer = document.querySelector('#roulette-trailer');
+  const query = [data.title, data.year, 'трейлер'].filter(Boolean).join(' ');
+  trailer.href = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+}
+
 function chatNearBottom() {
   const list = $('#chat-messages');
   if (!list) return true;
@@ -919,6 +1000,14 @@ function bindControls() {
     saveHistory();
     renderHistory();
   });
+
+  $('#roulette-spin').addEventListener('click', spinRoulette);
+  $('#roulette-again').addEventListener('click', spinRoulette);
+  for (const id of ['roulette-year-from', 'roulette-year-to']) {
+    document.getElementById(id).addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') spinRoulette();
+    });
+  }
 
   $('#history-list').addEventListener('click', (event) => {
     const button = event.target.closest('.history-item');
