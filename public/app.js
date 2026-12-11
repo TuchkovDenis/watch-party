@@ -73,6 +73,8 @@ const state = {
   voiceVolumes: new Map(),
   history: [],
   titleRequests: new Set(),
+  roulettePending: false,
+  rouletteTimer: null,
   pcs: new Map(),
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
   audioUnlocked: false,
@@ -181,7 +183,7 @@ function parseVideoUrl(raw) {
 
 function videoKey(video) {
   if (!video) return '';
-  return `${video.provider}:${video.kind ?? ''}:${video.oid ?? ''}:${video.id ?? ''}`;
+  return `${video.provider}:${video.kind ?? ''}:${video.oid ?? ''}:${video.id ?? ''}:${video.listType ?? ''}:${video.list ?? ''}`;
 }
 
 const PROVIDER_LABELS = {
@@ -193,7 +195,11 @@ const PROVIDER_LABELS = {
 
 function historyLabel(video) {
   if (!video) return '';
-  if (video.provider === 'youtube') return video.id;
+  if (video.provider === 'youtube') {
+    if (video.id) return video.id;
+    if (video.list) return `Поиск: ${video.list}`;
+    return 'YouTube';
+  }
   if (video.provider === 'vk') return `${video.oid}_${video.id}`;
   if (video.provider === 'rutube') return `${String(video.id).slice(0, 10)}…`;
   if (video.provider === 'twitch') return video.kind === 'channel' ? video.id : `VOD ${video.id}`;
@@ -510,6 +516,26 @@ function handleMessage(message) {
       break;
     }
 
+    case 'roulette':
+      if (message.result) {
+        const error = document.querySelector('#roulette-error');
+        if (error) error.textContent = '';
+        renderRoulette(message.result);
+        if (message.by && message.by !== state.name) {
+          setSyncNote(`${message.by} крутит рулетку`);
+        }
+      }
+      resetRouletteSpin();
+      break;
+
+    case 'roulette-error': {
+      const error = document.querySelector('#roulette-error');
+      if (error) error.textContent = message.message || 'Не получилось подобрать.';
+      document.querySelector('#roulette-result')?.classList.add('hidden');
+      resetRouletteSpin();
+      break;
+    }
+
     case 'chat':
       renderChatMessage(message.message, true);
       break;
@@ -647,52 +673,52 @@ function playerEvent(kind, time) {
   }
 }
 
-async function spinRoulette() {
+function spinRoulette() {
   const button = document.querySelector('#roulette-spin');
   const again = document.querySelector('#roulette-again');
   const error = document.querySelector('#roulette-error');
-  if (!button) return;
+  if (!button || state.roulettePending) return;
+
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+    error.textContent = 'Связь с сервером потеряна, попробуйте ещё раз.';
+    return;
+  }
 
   error.textContent = '';
+  state.roulettePending = true;
   button.disabled = true;
   again.disabled = true;
-  const originalLabel = button.textContent;
   button.textContent = 'Кручу…';
 
-  const params = new URLSearchParams();
-  params.set('type', document.querySelector('#roulette-type').value);
+  const filters = {
+    type: document.querySelector('#roulette-type').value,
+    genre: document.querySelector('#roulette-genre').value,
+    yearFrom: document.querySelector('#roulette-year-from').value,
+    yearTo: document.querySelector('#roulette-year-to').value,
+    rating: document.querySelector('#roulette-rating').value,
+  };
 
-  const genre = document.querySelector('#roulette-genre').value;
-  if (genre) params.set('genre', genre);
+  send({ type: 'roulette', filters });
 
-  const yearFrom = Number(document.querySelector('#roulette-year-from').value);
-  const yearTo = Number(document.querySelector('#roulette-year-to').value);
-  if (yearFrom) params.set('yearFrom', String(yearFrom));
-  if (yearTo) params.set('yearTo', String(yearTo));
-
-  const rating = Number(document.querySelector('#roulette-rating').value);
-  if (rating) params.set('rating', String(rating));
-
-  try {
-    const response = await fetch(`/api/roulette?${params.toString()}`, {
-      signal: AbortSignal.timeout(15000),
-    });
-    const data = await response.json();
-
-    if (!response.ok) {
-      error.textContent = data.error || 'Ничего не нашлось.';
-      document.querySelector('#roulette-result').classList.add('hidden');
-      return;
-    }
-
-    renderRoulette(data);
-  } catch {
+  clearTimeout(state.rouletteTimer);
+  state.rouletteTimer = setTimeout(() => {
+    if (!state.roulettePending) return;
     error.textContent = 'Сервер не ответил, попробуйте ещё раз.';
-  } finally {
+    resetRouletteSpin();
+  }, 15000);
+}
+
+function resetRouletteSpin() {
+  clearTimeout(state.rouletteTimer);
+  state.roulettePending = false;
+
+  const button = document.querySelector('#roulette-spin');
+  const again = document.querySelector('#roulette-again');
+  if (button) {
     button.disabled = false;
-    again.disabled = false;
-    button.textContent = originalLabel;
+    button.textContent = '🎲 Крутить';
   }
+  if (again) again.disabled = false;
 }
 
 function renderRoulette(data) {
@@ -725,7 +751,24 @@ function renderRoulette(data) {
 
   const trailer = document.querySelector('#roulette-trailer');
   const query = [data.title, data.year, 'трейлер'].filter(Boolean).join(' ');
-  trailer.href = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+  trailer.dataset.query = query;
+}
+
+function playRouletteTrailer() {
+  const trailer = document.querySelector('#roulette-trailer');
+  const query = trailer?.dataset.query;
+  if (!query) return;
+
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+    toast('Связь с сервером потеряна, попробуйте ещё раз.');
+    return;
+  }
+
+  send({
+    type: 'load',
+    video: { provider: 'youtube', listType: 'search', list: query },
+  });
+  document.querySelector('#stage')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function chatNearBottom() {
@@ -1003,6 +1046,7 @@ function bindControls() {
 
   $('#roulette-spin').addEventListener('click', spinRoulette);
   $('#roulette-again').addEventListener('click', spinRoulette);
+  $('#roulette-trailer').addEventListener('click', playRouletteTrailer);
   for (const id of ['roulette-year-from', 'roulette-year-to']) {
     document.getElementById(id).addEventListener('keydown', (event) => {
       if (event.key === 'Enter') spinRoulette();
@@ -1122,8 +1166,7 @@ function createYouTubePlayer(video, host, hooks) {
       const mount = document.createElement('div');
       host.append(mount);
 
-      player = new window.YT.Player(mount, {
-        videoId: video.id,
+      const playerOptions = {
         playerVars: {
           // Родная панель YouTube: качество, субтитры, скорость.
           // Перемотку из неё ловим отдельно и синхронизируем.
@@ -1174,7 +1217,16 @@ function createYouTubePlayer(video, host, hooks) {
             if (!destroyed) hooks.onError?.(ytErrorText(event.data));
           },
         },
-      });
+      };
+
+      if (video.listType === 'search' && video.list) {
+        playerOptions.playerVars.listType = 'search';
+        playerOptions.playerVars.list = video.list;
+      } else {
+        playerOptions.videoId = video.id;
+      }
+
+      player = new window.YT.Player(mount, playerOptions);
     })
     .catch(() => hooks.onError?.('YouTube не загрузился. Похоже, провайдер его замедляет — попробуйте VK или Rutube.'));
 

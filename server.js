@@ -213,24 +213,26 @@ app.get('/api/meta', async (req, res) => {
   res.json({ title });
 });
 
-app.get('/api/roulette', async (req, res) => {
+const ROULETTE_TYPES = {
+  movie: 'movie',
+  series: 'tv-series',
+  anime: 'anime',
+  cartoon: 'cartoon',
+};
+
+async function fetchRoulette(filters = {}) {
   const token = process.env.POISKKINO_TOKEN;
   if (!token) {
-    res.status(500).json({ error: 'Токен Kinopoisk не настроен на сервере.' });
-    return;
+    const error = new Error('Токен Kinopoisk не настроен на сервере.');
+    error.status = 500;
+    throw error;
   }
 
-  const typeMap = {
-    movie: 'movie',
-    series: 'tv-series',
-    anime: 'anime',
-    cartoon: 'cartoon',
-  };
-  const type = typeMap[String(req.query.type || 'movie')] || 'movie';
-  const genre = String(req.query.genre || '').trim().slice(0, 50);
-  const yearFrom = Number(req.query.yearFrom);
-  const yearTo = Number(req.query.yearTo);
-  const rating = Number(req.query.rating);
+  const type = ROULETTE_TYPES[String(filters.type || 'movie')] || 'movie';
+  const genre = String(filters.genre || '').trim().slice(0, 50);
+  const yearFrom = Number(filters.yearFrom);
+  const yearTo = Number(filters.yearTo);
+  const rating = Number(filters.rating);
 
   const params = new URLSearchParams();
   params.set('type', type);
@@ -248,46 +250,84 @@ app.get('/api/roulette', async (req, res) => {
     params.set('rating.kp', `${Math.min(10, rating)}-10`);
   }
 
+  let response;
   try {
-    const response = await fetch(`https://api.poiskkino.dev/v1.4/movie/random?${params.toString()}`, {
+    response = await fetch(`https://api.poiskkino.dev/v1.4/movie/random?${params.toString()}`, {
       headers: { 'X-API-KEY': token },
       signal: AbortSignal.timeout(12000),
     });
-
-    if (!response.ok) {
-      if (response.status === 401 || response.status === 403) {
-        res.status(502).json({ error: 'Kinopoisk не принял токен.' });
-      } else if (response.status === 404) {
-        res.status(404).json({ error: 'По этим фильтрам ничего не нашлось. Ослабьте условия.' });
-      } else {
-        res.status(502).json({ error: 'Kinopoisk API ответил ошибкой.' });
-      }
-      return;
-    }
-
-    const movie = await response.json();
-    const poster = movie.poster?.url || movie.poster?.previewUrl || '';
-    const description = String(movie.shortDescription || movie.description || '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 600);
-
-    res.json({
-      id: movie.id || null,
-      title: movie.name || movie.alternativeName || 'Без названия',
-      original: movie.alternativeName || movie.enName || '',
-      year: movie.year || null,
-      rating: Number.isFinite(Number(movie.rating?.kp)) ? Number(movie.rating.kp) : null,
-      genres: Array.isArray(movie.genres)
-        ? movie.genres.map((genreItem) => genreItem.name).filter(Boolean).slice(0, 5)
-        : [],
-      description,
-      poster,
-      isSeries: Boolean(movie.isSeries),
-      ageRating: movie.ageRating || null,
-    });
   } catch {
-    res.status(502).json({ error: 'Kinopoisk API не отвечает.' });
+    const error = new Error('Kinopoisk API не отвечает.');
+    error.status = 502;
+    throw error;
+  }
+
+  if (!response.ok) {
+    let message = 'Kinopoisk API ответил ошибкой.';
+    let status = 502;
+    if (response.status === 401 || response.status === 403) {
+      message = 'Kinopoisk не принял токен.';
+    } else if (response.status === 404) {
+      message = 'По этим фильтрам ничего не нашлось. Ослабьте условия.';
+      status = 404;
+    }
+    const error = new Error(message);
+    error.status = status;
+    throw error;
+  }
+
+  const movie = await response.json();
+  const poster = movie.poster?.url || movie.poster?.previewUrl || '';
+  const description = String(movie.shortDescription || movie.description || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 600);
+
+  return {
+    id: movie.id || null,
+    title: movie.name || movie.alternativeName || 'Без названия',
+    original: movie.alternativeName || movie.enName || '',
+    year: movie.year || null,
+    rating: Number.isFinite(Number(movie.rating?.kp)) ? Number(movie.rating.kp) : null,
+    genres: Array.isArray(movie.genres)
+      ? movie.genres.map((genreItem) => genreItem.name).filter(Boolean).slice(0, 5)
+      : [],
+    description,
+    poster,
+    isSeries: Boolean(movie.isSeries),
+    ageRating: movie.ageRating || null,
+  };
+}
+
+async function handleRoulette(ws, room, msg) {
+  const now = Date.now();
+  if (ws.lastRouletteAt && now - ws.lastRouletteAt < 1500) {
+    send(ws, { type: 'roulette-error', message: 'Слишком часто. Подождите секунду.' });
+    return;
+  }
+  ws.lastRouletteAt = now;
+
+  const filters = msg.filters && typeof msg.filters === 'object' ? msg.filters : {};
+  try {
+    const result = await fetchRoulette(filters);
+    broadcast(room, { type: 'roulette', result, by: ws.name });
+  } catch (error) {
+    send(ws, { type: 'roulette-error', message: error.message || 'Не получилось подобрать.' });
+  }
+}
+
+app.get('/api/roulette', async (req, res) => {
+  try {
+    const result = await fetchRoulette({
+      type: req.query.type,
+      genre: req.query.genre,
+      yearFrom: req.query.yearFrom,
+      yearTo: req.query.yearTo,
+      rating: req.query.rating,
+    });
+    res.json(result);
+  } catch (error) {
+    res.status(error.status || 502).json({ error: error.message || 'Не получилось подобрать.' });
   }
 });
 
@@ -327,8 +367,17 @@ function cleanName(raw) {
 
 function sanitizeVideo(video) {
   if (!video || typeof video !== 'object') return null;
-  if (video.provider === 'youtube' && /^[\w-]{11}$/.test(String(video.id))) {
-    return { provider: 'youtube', id: String(video.id) };
+  if (video.provider === 'youtube') {
+    if (/^[\w-]{11}$/.test(String(video.id))) {
+      return { provider: 'youtube', id: String(video.id) };
+    }
+    const list = typeof video.list === 'string'
+      ? video.list.trim().replace(/\s+/g, ' ').slice(0, 120)
+      : '';
+    if (video.listType === 'search' && list) {
+      return { provider: 'youtube', listType: 'search', list };
+    }
+    return null;
   }
   if (video.provider === 'vk') {
     const oid = String(video.oid ?? '');
@@ -371,6 +420,7 @@ wss.on('connection', (ws) => {
   ws.name = 'Гость';
   ws.mic = false;
   ws.muted = false;
+  ws.lastRouletteAt = 0;
 
   ws.on('message', (raw) => {
     let msg;
@@ -466,6 +516,11 @@ wss.on('connection', (ws) => {
       ws.mic = !!msg.mic;
       ws.muted = !!msg.muted;
       broadcast(room, { type: 'peer-state', id: ws.id, mic: ws.mic, muted: ws.muted });
+      return;
+    }
+
+    if (msg.type === 'roulette') {
+      handleRoulette(ws, room, msg);
       return;
     }
 
